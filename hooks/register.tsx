@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Context, Limit, Parts, Scoped } from '../types'
+import type { Context, Limit, Parts, Point, Range, Scoped, View } from '../types'
 
 const PANE = 'usage-pace'
 
@@ -29,6 +29,13 @@ const TEXTS = {
     context: 'コンテキスト',
     noContext: 'コンテキスト: まだ値が無い(Claude の返答が来ると出る)',
     nothing: '表示するものが無い(/usage-pace pace on などで出す)',
+    detail: '詳細',
+    back: '戻る',
+    historyTitle: '使用率の推移',
+    ranges: { '5h': '5時間', '24h': '24時間', '7d': '7日', '30d': '30日' },
+    noHistory: 'まだ記録が無い(5分ごとに記録する。どれかのチャットが開いている間だけ)',
+    historyNote: (n: number, since: string) => `${n} 件(${since} から、5分ごと)。線は使用率、点線は経過(等倍のペース)、空白は記録の無い間`,
+    usedLine: '使用率',
     compactStart: 'compact を始めた',
     compactSkip: (why: string) => `compact しなかった: ${why}`,
     compactDone: 'compact した',
@@ -67,6 +74,13 @@ const TEXTS = {
     context: 'Context',
     noContext: 'Context: no figures yet (they come with a reply from Claude)',
     nothing: 'Nothing to show (turn a part on, e.g. /usage-pace pace on)',
+    detail: 'Details',
+    back: 'Back',
+    historyTitle: 'Usage over time',
+    ranges: { '5h': '5 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' },
+    noHistory: 'Nothing recorded yet (a point every 5 minutes, while any chat is open)',
+    historyNote: (n: number, since: string) => `${n} points (since ${since}, every 5 minutes). Line: used; dotted: elapsed (an even pace); gaps: nothing recorded`,
+    usedLine: 'used',
     compactStart: 'Compacting',
     compactSkip: (why: string) => `Not compacted: ${why}`,
     compactDone: 'Compacted',
@@ -86,7 +100,7 @@ const TEXTS = {
   },
 } as const
 
-type Texts = { [K in keyof (typeof TEXTS)['ja']]: (typeof TEXTS)['ja'][K] extends (...a: infer A) => string ? (...a: A) => string : (typeof TEXTS)['ja'][K] extends string ? string : (typeof TEXTS)['ja'][K] extends readonly string[] ? readonly string[] : Record<Part, string> }
+type Texts = { [K in keyof (typeof TEXTS)['ja']]: (typeof TEXTS)['ja'][K] extends (...a: infer A) => string ? (...a: A) => string : (typeof TEXTS)['ja'][K] extends string ? string : (typeof TEXTS)['ja'][K] extends readonly string[] ? readonly string[] : K extends 'ranges' ? Record<Range, string> : Record<Part, string> }
 
 // The language of this session, set from Claude Code's language at start.
 let T: Texts = TEXTS.ja
@@ -126,6 +140,11 @@ const context = atom({ plugin: 'usage-pace', key: 'context' } as const, { window
 const scoped = atom({ plugin: 'usage-pace', key: 'scoped' } as const, [], { shape: 'scoped-1' })
 const ALL_ON: Parts = { pace: true, context: true, line: true, tiny: false, clock: true, model: true }
 const parts = atom({ plugin: 'usage-pace', key: 'parts' } as const, ALL_ON, { shape: 'parts-4' })
+// The pane's page and the history's range: this chat's own
+const view = atom({ plugin: 'usage-pace', key: 'view' } as const, 'main' as View)
+const range = atom({ plugin: 'usage-pace', key: 'range' } as const, '24h' as Range)
+// When this chat's own reading came with a response, epoch ms; 0 before the first
+const ownAt = atom({ plugin: 'usage-pace', key: 'ownAt' } as const, 0)
 // Bumped once a minute so the elapsed share moves between responses (no request is made).
 const tick = atom({ plugin: 'usage-pace', key: 'tick' } as const, 0)
 
@@ -133,6 +152,7 @@ const tick = atom({ plugin: 'usage-pace', key: 'tick' } as const, 0)
 const STORE_LIMITS = 'lastLimits'
 const STORE_PARTS = 'parts'
 const STORE_SCOPED = 'lastScoped'
+const STORE_HISTORY = 'history'
 
 type StoreValue = Parameters<EngineInterface['store']['set']>[1]
 
@@ -422,35 +442,104 @@ async function drawStatus($: EngineInterface): Promise<void> {
   $.ui.status(statusLine(await currentPaces($), contextPercent(await read($, context)), await read($, stale), shown.tiny))
 }
 
-/** A reading of this chat: kept, and saved for the chats that have none yet. */
-async function takeLimits($: EngineInterface, list: readonly Limit[]): Promise<void> {
-  const copy = list.map(r => ({ ...r }))
-  await update($, limits, () => copy)
-  await update($, stale, () => false)
-  await storeSet($, STORE_LIMITS, copy)
+/** A saved reading and when it came; one saved before 0.6 has no time and counts as oldest. */
+export function savedReading(v: unknown): { at: number; limits: Limit[] } | null {
+  if (isLimitList(v)) return v.length > 0 ? { at: 0, limits: v } : null
+  const r = v as { at?: unknown; limits?: unknown } | null
+  if (typeof r?.at !== 'number' || !isLimitList(r.limits) || r.limits.length === 0) return null
+  return { at: r.at, limits: r.limits }
 }
 
-/** Until this chat has a reading of its own, the last one any chat saved. */
-async function loadSaved($: EngineInterface): Promise<void> {
-  if ((await read($, limits)).length > 0 && !(await read($, stale))) return
-  const saved = await storeGet($, STORE_LIMITS)
-  if (isLimitList(saved) && saved.length > 0) {
-    await update($, limits, () => saved)
+/**
+ * A reading that came with a response of this chat, at `at`: kept, and saved
+ * for the other chats unless one of them saved a newer one.
+ */
+async function takeLimits($: EngineInterface, list: readonly Limit[], at: number): Promise<void> {
+  const copy = list.map(r => ({ ...r }))
+  await update($, ownAt, () => at)
+  const saved = savedReading(await storeGet($, STORE_LIMITS))
+  if (saved && saved.at > at) {
+    await showNewest($, copy, at)
+    return
+  }
+  await update($, limits, () => copy)
+  await update($, stale, () => false)
+  await storeSet($, STORE_LIMITS, { at, limits: copy })
+}
+
+/**
+ * The newer of this chat's own reading and the one any chat saved last, so
+ * every chat shows the same figures. The saved one is tagged "last reading".
+ */
+async function showNewest($: EngineInterface, own: readonly Limit[], at: number): Promise<void> {
+  const saved = savedReading(await storeGet($, STORE_LIMITS))
+  if (saved && (own.length === 0 || saved.at > at)) {
+    await update($, limits, () => saved.limits)
     await update($, stale, () => true)
+    return
+  }
+  if (own.length > 0) {
+    const copy = own.map(r => ({ ...r }))
+    await update($, limits, () => copy)
+    await update($, stale, () => false)
   }
 }
 
 /** The figures the last API response reported, as the status line has them: no request is made. */
 async function refresh($: EngineInterface): Promise<void> {
   const usage = await $.session.usage()
-  if (usage.rateLimits.length > 0) await takeLimits($, usage.rateLimits)
-  else await loadSaved($)
+  let at = await read($, ownAt)
+  // a reading this chat had before the mod loaded: as of now
+  if (usage.rateLimits.length > 0 && at === 0) {
+    at = await $.clock.now()
+    await takeLimits($, usage.rateLimits, at)
+  } else {
+    await showNewest($, usage.rateLimits, at)
+  }
   await update($, context, () => ({ ...usage.context }))
   await drawStatus($)
   // not waited for: a slow endpoint must not hold the hook (the pane redraws on the write)
   void refreshScoped($)
     .then(() => drawStatus($))
     .catch(() => {})
+}
+
+const HISTORY_EVERY = 5 * MINUTE
+// 60 days of a point every 5 minutes, about 0.7 MB
+const HISTORY_MAX = 60 * 24 * 12
+
+function isPoint(v: unknown): v is Point {
+  return Array.isArray(v) && typeof v[0] === 'number' && v.length === 6
+}
+
+/** The saved history, oldest first; [] when there is none or it is broken. */
+export function savedHistory(v: unknown): Point[] {
+  return Array.isArray(v) ? v.filter(isPoint) : []
+}
+
+/** One point from the shown windows: minutes, the used shares and the reset times in minutes. */
+export function pointOf(list: readonly Limit[], now: number): Point | null {
+  const find = (kind: string) => list.find(l => l.kind === kind && (l.resetsAt === undefined || Date.parse(l.resetsAt) > now))
+  const minutes = (iso: string | undefined) => (iso === undefined ? null : Math.round(Date.parse(iso) / MINUTE))
+  const s = find('five_hour')
+  const w = find('seven_day')
+  const f = find('seven_day_model')
+  if (!s && !w && !f) return null
+  const used = (l: Limit | undefined) => (l === undefined ? null : Math.round(l.percentUsed * 10) / 10)
+  return [Math.round(now / MINUTE), used(s), used(w), used(f), minutes(s?.resetsAt), minutes(w?.resetsAt)]
+}
+
+/** Adds a point every 5 minutes, shared by every chat: a chat that finds a recent one adds none. */
+async function recordHistory($: EngineInterface): Promise<void> {
+  const now = await $.clock.now()
+  const shown = [...(await read($, limits)), ...(await read($, scoped))]
+  const point = pointOf(shown, now)
+  if (!point) return
+  const list = savedHistory(await storeGet($, STORE_HISTORY))
+  const last = list[list.length - 1]
+  if (last && (point[0] - last[0]) * MINUTE < HISTORY_EVERY - MINUTE / 2) return
+  list.push(point)
+  await storeSet($, STORE_HISTORY, list.slice(-HISTORY_MAX))
 }
 
 /**
@@ -502,6 +591,176 @@ export function applyArgs(current: Parts, args: string): Parts | string {
   return next
 }
 
+export const RANGES: Record<Range, number> = { '5h': 5 * HOUR, '24h': 24 * HOUR, '7d': 7 * 24 * HOUR, '30d': 30 * 24 * HOUR }
+const RANGE_KEYS: Range[] = ['5h', '24h', '7d', '30d']
+
+/** The series of the history graphs: which field of a point, and of its reset. */
+const SERIES = [
+  { used: 1, reset: 4, ms: 5 * HOUR, label: 'fiveHour' },
+  { used: 2, reset: 5, ms: 7 * 24 * HOUR, label: 'week' },
+  { used: 3, reset: null, ms: 7 * 24 * HOUR, label: 'model' },
+] as const
+
+/** Points apart by more than this have a gap between them. */
+const GAP = 2 * HISTORY_EVERY + MINUTE
+
+/** Runs of [ms, value] with no gap inside; a fall of more than `drop` also starts a run (a reset). */
+export function runs(points: readonly Point[], value: (p: Point) => number | null, drop = Infinity): [number, number][][] {
+  const out: [number, number][][] = []
+  let run: [number, number][] = []
+  let lastT = -Infinity
+  let lastV = 0
+  for (const p of points) {
+    const v = value(p)
+    const t = p[0] * MINUTE
+    if (v === null) {
+      if (run.length > 0) out.push(run)
+      run = []
+      continue
+    }
+    if (run.length > 0 && (t - lastT > GAP || lastV - v > drop)) {
+      out.push(run)
+      run = []
+    }
+    run.push([t, v])
+    lastT = t
+    lastV = v
+  }
+  if (run.length > 0) out.push(run)
+  return out
+}
+
+function timeLabel(ms: number, r: Range): string {
+  const d = new Date(ms)
+  return r === '5h' || r === '24h' ? `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}` : `${d.getMonth() + 1}/${d.getDate()}`
+}
+
+/** The elapsed share of a window at a point, from its saved reset time; null without one. */
+function elapsedAt(p: Point, reset: 4 | 5, ms: number): number | null {
+  const r = p[reset]
+  if (r === null) return null
+  return clamp((1 - (r * MINUTE - p[0] * MINUTE) / ms) * 100, 0, 100)
+}
+
+/** A history graph: the used share as a line, the elapsed share dotted, 0 to 100%. */
+export function historySvg(points: readonly Point[], series: (typeof SERIES)[number], r: Range, now: number, width = 320): string {
+  const height = 84
+  const left = 30
+  const right = width - 6
+  const top = 6
+  const bottom = 66
+  const from = now - RANGES[r]
+  const x = (t: number) => left + ((t - from) / RANGES[r]) * (right - left)
+  const y = (v: number) => bottom - (clamp(v, 0, 100) / 100) * (bottom - top)
+  const inRange = points.filter(p => p[0] * MINUTE >= from - GAP)
+  const line = (run: [number, number][]) => run.map(([t, v]) => `${x(Math.max(t, from)).toFixed(1)},${y(v).toFixed(1)}`).join(' ')
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="sans-serif" font-size="10" fill="#b4b4b4">`,
+    `<rect x="${left}" y="${top}" width="${right - left}" height="${bottom - top}" fill="#80808018"/>`,
+    `<line x1="${left}" y1="${y(50)}" x2="${right}" y2="${y(50)}" stroke="#80808040"/>`,
+    `<line x1="${left}" y1="${y(100)}" x2="${right}" y2="${y(100)}" stroke="#d0505080"/>`,
+    `<text x="${left - 4}" y="${y(100) + 4}" text-anchor="end">100</text>`,
+    `<text x="${left - 4}" y="${y(50) + 4}" text-anchor="end">50</text>`,
+    `<text x="${left - 4}" y="${y(0) + 4}" text-anchor="end">0</text>`,
+    `<text x="${left}" y="${height - 4}">${timeLabel(from, r)}</text>`,
+    `<text x="${right}" y="${height - 4}" text-anchor="end">${timeLabel(now, r)}</text>`,
+  ]
+  if (series.reset !== null) {
+    const reset = series.reset
+    for (const run of runs(inRange, p => elapsedAt(p, reset, series.ms), 5)) {
+      out.push(`<polyline points="${line(run)}" fill="none" stroke="#e0a030" stroke-width="1.5" stroke-dasharray="3 3"/>`)
+    }
+  }
+  for (const run of runs(inRange, p => p[series.used])) {
+    if (run.length === 1) {
+      const [t, v] = run[0]!
+      out.push(`<circle cx="${x(t).toFixed(1)}" cy="${y(v).toFixed(1)}" r="1.5" fill="#4a90d9"/>`)
+    } else {
+      out.push(`<polyline points="${line(run)}" fill="none" stroke="#4a90d9" stroke-width="2"/>`)
+    }
+  }
+  out.push('</svg>')
+  return out.join('')
+}
+
+/** The same as one row of block characters: the highest share in each cell, a space where nothing was recorded. */
+export function sparkline(points: readonly Point[], used: 1 | 2 | 3, r: Range, now: number, cells = 40): string {
+  const blocks = '▁▂▃▄▅▆▇█'
+  const from = now - RANGES[r]
+  const top: (number | null)[] = Array.from({ length: cells }, () => null)
+  for (const p of points) {
+    const v = p[used]
+    const i = Math.floor(((p[0] * MINUTE - from) / RANGES[r]) * cells)
+    if (v === null || i < 0 || i >= cells) continue
+    top[i] = Math.max(top[i] ?? 0, v)
+  }
+  return top.map(v => (v === null ? ' ' : blocks[Math.min(7, Math.floor((clamp(v, 0, 100) / 100) * 8))])).join('')
+}
+
+function dateLabel(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+/** The details page: the history of each window over the chosen range, and a way back. */
+async function detailPage($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], isGraphic: boolean, svgWidth: number, columns: number) {
+  const table = $.ui.resolve(e)
+  const { Box, Text, Button } = table
+  const Svg = 'Svg' in table ? table.Svg : undefined
+  const now = await $.clock.now()
+  const r = await read($, range)
+  const points = savedHistory(await storeGet($, STORE_HISTORY))
+  const shown = await read($, parts)
+  const head = (
+    <Box flexDirection="row" gap={1}>
+      <Button key="back" label={T.back} onPress={() => update($, view, () => 'main')} />
+      {RANGE_KEYS.map(k => (
+        <Button key={`range-${k}`} label={T.ranges[k]} variant={k === r ? 'primary' : undefined} onPress={() => update($, range, () => k)} />
+      ))}
+    </Box>
+  )
+  const from = now - RANGES[r]
+  const inRange = points.filter(p => p[0] * MINUTE >= from)
+  if (inRange.length === 0) {
+    return (
+      <Box flexDirection="column" gap={1}>
+        {head}
+        <Text bold>{T.historyTitle}</Text>
+        <Text dimColor>{T.noHistory}</Text>
+      </Box>
+    )
+  }
+  const modelName = [...(await read($, scoped))][0]?.model ?? 'Fable'
+  const graphs = []
+  for (const series of SERIES) {
+    if (!inRange.some(p => p[series.used] !== null)) continue
+    if (series.label === 'model' && !shown.model) continue
+    const label = series.label === 'model' ? modelName : T[series.label]
+    const latest = [...inRange].reverse().find(p => p[series.used] !== null)
+    graphs.push(
+      <Box flexDirection="column">
+        <Text>
+          <Text bold>{label}</Text>
+          <Text dimColor>  {T.usedLine} {latest ? usedPct(latest[series.used] ?? 0) : '-'}</Text>
+        </Text>
+        {isGraphic && Svg ? (
+          <Svg source={historySvg(points, series, r, now, svgWidth)} width={svgWidth} height={84} alt={`${label} ${T.historyTitle} ${T.ranges[r]}`} />
+        ) : (
+          <Text>{sparkline(points, series.used, r, now, clamp(columns - 2, 10, 120))}</Text>
+        )}
+      </Box>,
+    )
+  }
+  return (
+    <Box flexDirection="column" gap={1}>
+      {head}
+      <Text bold>{T.historyTitle}  <Text dimColor>{T.ranges[r]}</Text></Text>
+      {graphs}
+      <Text dimColor>{T.historyNote(points.length, dateLabel(points[0]![0] * MINUTE))}</Text>
+    </Box>
+  )
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     setLanguage(await detectLanguage($))
@@ -516,6 +775,7 @@ export const register: Register = on => {
     await refresh($)
     $.clock.every(MINUTE, async () => {
       await refresh($)
+      await recordHistory($)
       await update($, tick, n => n + 1)
     })
     const shown = await read($, parts)
@@ -546,7 +806,7 @@ export const register: Register = on => {
   })
 
   on('session.measure', async ($, e, next) => {
-    if (e.rateLimits.length > 0) await takeLimits($, e.rateLimits)
+    if (e.rateLimits.length > 0) await takeLimits($, e.rateLimits, await $.clock.now())
     await update($, context, () => ({ ...e.context }))
     await drawStatus($)
     return next(e)
@@ -555,18 +815,28 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     isScopedDirty = true
+    // the turn's responses carried this chat's reading: it is as of now
+    const usage = await $.session.usage()
+    if (usage.rateLimits.length > 0) await takeLimits($, usage.rateLimits, await $.clock.now())
     await refresh($)
     return done
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Svg, Button } = $.ui.resolve(e)
+    const table = $.ui.resolve(e)
+    const { Box, Text, Button } = table
+    const Svg = 'Svg' in table ? table.Svg : undefined
     await read($, tick)
     const shown = await read($, parts)
     const isGraphic = e.surface !== 'terminal' && Svg !== undefined
     // fixed pixels, so the drawing is not scaled to the pane (about 7 px a column)
     const svgWidth = Math.round(clamp(e.props.bodyColumns * 7, 240, 720))
+    const toDetail = <Button key="detail" label={T.detail} onPress={() => update($, view, () => 'detail')} />
+    if ((await read($, view)) === 'detail') {
+      return detailPage($, e, isGraphic, svgWidth, e.props.bodyColumns)
+    }
     const sections = []
+    let hasButtons = false
 
     if (shown.pace) {
       const paces = await currentPaces($)
@@ -581,7 +851,7 @@ export const register: Register = on => {
                 <Text bold>{p.label}{shown.clock ? T.resetClock(resetClock(p)) : ''} {usedPct(p.used)}</Text>
                 <Text dimColor>  {T.untilReset} {duration(p.remainingMs)}{isStale ? `  (${T.staleValue})` : ''}</Text>
               </Text>
-              {isGraphic ? (
+              {isGraphic && Svg ? (
                 <Svg source={meterSvg(p, svgWidth)} width={svgWidth} height={58} alt={`${p.label} ${T.used} ${usedPct(p.used)}, ${T.elapsedShort} ${pct(p.elapsed)}`} />
               ) : (
                 <Text>
@@ -602,27 +872,35 @@ export const register: Register = on => {
         sections.push(<Text dimColor>{T.noContext}</Text>)
       } else {
         const level = contextLevel(percent)
+        hasButtons = true
         sections.push(
           <Box flexDirection="column" marginTop="sm">
             <Text>
               <Text bold color={level.text}>{T.context} {percent}% {T.used}</Text>
               <Text dimColor>  {tokens(c.tokens)} / {tokens(c.window, true)}</Text>
             </Text>
-            {isGraphic ? (
+            {isGraphic && Svg ? (
               <Svg source={contextSvg(percent, svgWidth)} width={svgWidth} height={14} alt={`${T.context} ${percent}% ${T.used}`} />
             ) : (
               <Text color={level.text}>{textBar(percent)}</Text>
             )}
-            <Box marginTop="sm">
+            <Box marginTop="sm" flexDirection="row" gap={1}>
               <Button key="compact" label="compact" onPress={() => compactNow($)} />
+              {toDetail}
             </Box>
           </Box>,
         )
       }
     }
 
-    if (sections.length === 0) {
-      return <Text dimColor>{T.nothing}</Text>
+    if (!hasButtons) sections.push(<Box>{toDetail}</Box>)
+    if (sections.length === 1 && !shown.pace && !shown.context) {
+      return (
+        <Box flexDirection="column" gap={1}>
+          <Text dimColor>{T.nothing}</Text>
+          {sections}
+        </Box>
+      )
     }
     return (
       <Box flexDirection="column" gap={1}>

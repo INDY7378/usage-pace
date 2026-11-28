@@ -29,14 +29,20 @@ Four parts, each of which can be turned on or off.
 - Yellow from 50%, orange from 70%, red from 85%
 - The `compact` button below makes the same summary as `/compact` (after the reply, if one is in progress)
 
+**Details (the `Details` button in the pane)**
+- Graphs of the 5-hour, weekly and per-model weekly usage over time, over 5 hours / 24 hours / 7 days / 30 days
+- The line is the used share, the dotted line the elapsed share (an even pace). Above the dotted line, the pace runs ahead
+- A point every 5 minutes, shared by every chat, kept for 60 days. Nothing is recorded while no chat is open, which shows as a gap
+- `Back` returns to the meters
+
 **The line under the prompt (`line`)**
 - `[S] 32% 2h55m e: 76.8% , [W] 34% 5d19h e: 200.9% (-84h) , [F] 21% 15h e: 22.1% , [C] 42%`
 - S is the 5-hour window, W the weekly one, F the Fable-only weekly one, C the context. `e` is the projection at the reset; the bracket says how many hours (minutes for the 5-hour window) before the reset the pace reaches 100%
-- `/usage-pace line tiny` packs it: `[S]32%,2h55m,e:76.8%[W]34%,5d19h,e:200.9%(-84h)[C]42%` (without the "last reading" tag). `line on` brings back the full line
+- `/usage-pace line tiny` packs it: `[S]32%,2h55m,e:76.8%[W]34%,5d19h,e:200.9%(-84h)[F]21%,15h,e:22.1%[C]42%` (without the "last reading" tag). `line on` brings back the full line
 
 The figures update when a reply from Claude arrives: the mod uses what Claude Code already receives; only the per-model weekly gauge makes a request of its own (see above). Only the elapsed share moves on its own, once a minute.
 
-In a new chat, until its first reply, the mod shows the last usage any chat received, marked as the last reading. A window whose reset time has passed is left out. The context belongs to each chat, so it appears after the first reply.
+The usage shown is the newer of what this chat received and what any chat received last, so every chat shows the same figures. Another chat's figures are marked as the last reading. A window whose reset time has passed is left out. The context belongs to each chat, so it appears after the first reply.
 
 ## Language
 Japanese and English. The mod follows Claude Code's `language` setting, or the system's language when that is not set; anything other than Japanese is shown in English.

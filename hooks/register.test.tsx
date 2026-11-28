@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { CommandRunInput, On } from 'claude-code'
 
-import { applyArgs, contextLevel, contextPercent, duration, meterSvg, modelTag, pace, pickLanguage, resetClock, scopedLimits, setLanguage, statusLine, tokens } from './register'
+import { applyArgs, contextLevel, contextPercent, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, sparkline, statusLine, tokens } from './register'
 
 const HOUR = 3_600_000
 const NOW = Date.parse('2026-11-08T12:00:00Z')
@@ -109,7 +109,7 @@ test('the pane with a reading, on every surface', async ($, on) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('settings.read', () => ({ value: { language: 'japanese' } }))
   on('clock.now', () => ({ value: NOW }))
-  on('clock.every', () => ({ value: { cancel: () => {} } }))
+  on('clock.every', () => ({ value: undefined }))
   on('ui.panes', () => ({ value: [] }))
   const store = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
@@ -120,7 +120,7 @@ test('the pane with a reading, on every surface', async ($, on) => {
   on('session.usage', () => ({
     value: {
       startedAt: NOW,
-      context: { percent: 0 },
+      context: { window: 200_000, percent: 0 },
       rateLimits: [{ kind: 'five_hour', percentUsed: 12.5, resetsAt: at(2 * HOUR) }],
     },
   }))
@@ -139,7 +139,7 @@ test('a new chat shows the last saved reading, and its context', async ($, on) =
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('settings.read', () => ({ value: { language: 'japanese' } }))
   on('clock.now', () => ({ value: NOW }))
-  on('clock.every', () => ({ value: { cancel: () => {} } }))
+  on('clock.every', () => ({ value: undefined }))
   on('ui.panes', () => ({ value: [] }))
   const store = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
@@ -348,4 +348,90 @@ test('a broken store file: the pane still shows this chat, Fable included', asyn
   expect((await ui.find({ type: 'Text', text: /5時間/ }))?.text).toContain('12%')
   expect((await ui.find({ type: 'Text', text: /Fable/ }))?.text).toContain('21%')
   await ui.unmount()
+})
+
+const MIN = 60_000
+
+test('a history point, and the runs a graph draws', () => {
+  const list = [
+    { kind: 'five_hour', percentUsed: 32, resetsAt: at(2 * HOUR) },
+    { kind: 'seven_day', percentUsed: 60.04, resetsAt: at(84 * HOUR) },
+    { kind: 'seven_day_model', percentUsed: 21, model: 'Fable', resetsAt: at(-HOUR) },
+  ]
+  expect(pointOf(list, NOW)).toEqual([NOW / MIN, 32, 60, null, (NOW + 2 * HOUR) / MIN, (NOW + 84 * HOUR) / MIN])
+  expect(pointOf([], NOW)).toBe(null)
+  expect(savedHistory([[1, 2, 3, null, 4, 5], 'x', [1]])).toEqual([[1, 2, 3, null, 4, 5]])
+  expect(savedHistory(undefined)).toEqual([])
+
+  const t0 = NOW / MIN
+  const points = [
+    [t0, 10, null, null, null, null],
+    [t0 + 5, 12, null, null, null, null],
+    // 30 minutes with nothing recorded: a gap
+    [t0 + 35, 14, null, null, null, null],
+    [t0 + 40, 2, null, null, null, null],
+  ] as const
+  expect(runs(points as never, p => p[1]).map(r => r.length)).toEqual([2, 2])
+  // a fall past `drop` (a reset) starts a run too
+  expect(runs(points as never, p => p[1], 5).map(r => r.length)).toEqual([2, 1, 1])
+})
+
+test('the history graph and its terminal line', () => {
+  const t0 = NOW / MIN
+  const points = Array.from({ length: 12 }, (_, i) => [t0 - 55 + i * 5, i * 9, 40, null, t0 + 60, t0 + 3000] as never)
+  const svg = historySvg(points, { used: 1, reset: 4, ms: 5 * HOUR, label: 'fiveHour' }, '5h', NOW)
+  expect(svg).toContain('<polyline')
+  expect(svg).toContain('stroke-dasharray')
+  const line = sparkline(points, 1, '5h', NOW, 10)
+  expect(line.length).toBe(10)
+  // the first 4 hours have nothing recorded
+  expect(line.slice(0, 8).trim()).toBe('')
+  expect(line.slice(-1)).not.toBe(' ')
+})
+
+test('a saved reading: the old list, and with its time', () => {
+  const l = [{ kind: 'five_hour', percentUsed: 1 }]
+  expect(savedReading(l)).toEqual({ at: 0, limits: l })
+  expect(savedReading({ at: 5, limits: l })).toEqual({ at: 5, limits: l })
+  expect(savedReading([])).toBe(null)
+  expect(savedReading({ at: 'x', limits: l })).toBe(null)
+})
+
+test('every chat shows the newest reading: a newer one another chat saved wins', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const clock = mock.clock(on, { now: NOW })
+  chat(on, store)
+  on('session.authorize', () => ({ value: null }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  // this chat's own reading (88%) is as of the start; another chat saves 90% later
+  store.set('lastLimits', { at: NOW + 1, limits: [{ kind: 'seven_day', percentUsed: 90, resetsAt: at(15 * HOUR) }] })
+  await clock.advance(60_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /週間/ }))?.text).toContain('90%')
+  await ui.unmount()
+})
+
+test('the details page: its button, the graphs, and back', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const clock = mock.clock(on, { now: NOW })
+  chat(on, store)
+  on('session.authorize', () => ({ value: null }))
+  const t0 = NOW / MIN
+  store.set('history', Array.from({ length: 6 }, (_, i) => [t0 - 25 + i * 5, 10 + i, 80 + i, null, t0 + 60, t0 + 900]))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'detail' })
+    await ui.press({ key: 'range-24h' })
+    expect((await ui.find({ type: 'Text', text: /使用率の推移/ }))?.text).toContain('24時間')
+    expect((await ui.find({ type: 'Text', text: /件/ }))?.text).toContain('6 件')
+    await ui.press({ key: 'range-5h' })
+    expect((await ui.find({ type: 'Text', text: /使用率の推移/ }))?.text).toContain('5時間')
+    await ui.press({ key: 'back' })
+    expect(await ui.find({ type: 'Text', text: /使用率の推移/ })).toBe(undefined)
+    await ui.unmount()
+  }
 })

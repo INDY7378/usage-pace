@@ -107,7 +107,7 @@ const TEXTS = {
       '          clock (reset time in the pane headings) / model (per-model weekly: Fable) / all',
       '/usage-pace line tiny     the line under the prompt, packed (line on: back to full)',
       '/usage-pace status        the current settings',
-      '/usage-pace now           The usage now, as text in the chat (the phone shows it too)',
+      '/usage-pace now           the usage now, as text in the chat (the phone shows it too)',
     ],
   },
 } as const

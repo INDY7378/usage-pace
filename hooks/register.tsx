@@ -32,9 +32,10 @@ const TEXTS = {
     detail: '詳細',
     back: '戻る',
     historyTitle: '使用率の推移',
-    ranges: { '5h': '5時間', '24h': '24時間', '7d': '7日', '30d': '30日' },
+    ranges: { window: 'リセット間', '5h': '5時間', '24h': '24時間', '7d': '7日', '30d': '30日' },
+    buckets: { '30m': '30分', '1h': '1時間', '6h': '6時間', '1d': '1日' },
     noHistory: 'まだ記録が無い(5分ごとに記録する。どれかのチャットが開いている間だけ)',
-    historyNote: (n: number, since: string) => `${n} 件(${since} から、5分ごと)。線は使用率、点線は経過(等倍のペース)、空白は記録の無い間`,
+    historyNote: (n: number, since: string) => `${n} 件(${since} から、5分ごと)。線は使用率、点線は経過(開始からリセットまで等倍のペース)、棒は区間ごとに使った量(右上が最大の棒)、縦の薄い線は毎時か毎日、空白は記録の無い間`,
     usedLine: '使用率',
     compactStart: 'compact を始めた',
     compactSkip: (why: string) => `compact しなかった: ${why}`,
@@ -77,9 +78,10 @@ const TEXTS = {
     detail: 'Details',
     back: 'Back',
     historyTitle: 'Usage over time',
-    ranges: { '5h': '5 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' },
+    ranges: { window: 'Reset to reset', '5h': '5 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' },
+    buckets: { '30m': '30 min', '1h': '1 hour', '6h': '6 hours', '1d': '1 day' },
     noHistory: 'Nothing recorded yet (a point every 5 minutes, while any chat is open)',
-    historyNote: (n: number, since: string) => `${n} points (since ${since}, every 5 minutes). Line: used; dotted: elapsed (an even pace); gaps: nothing recorded`,
+    historyNote: (n: number, since: string) => `${n} points (since ${since}, every 5 minutes). Line: used; dotted: elapsed (an even pace from the window's start to its reset); bars: used in each slot (the top right gives the tallest); faint lines: each hour or day; gaps: nothing recorded`,
     usedLine: 'used',
     compactStart: 'Compacting',
     compactSkip: (why: string) => `Not compacted: ${why}`,
@@ -100,7 +102,7 @@ const TEXTS = {
   },
 } as const
 
-type Texts = { [K in keyof (typeof TEXTS)['ja']]: (typeof TEXTS)['ja'][K] extends (...a: infer A) => string ? (...a: A) => string : (typeof TEXTS)['ja'][K] extends string ? string : (typeof TEXTS)['ja'][K] extends readonly string[] ? readonly string[] : K extends 'ranges' ? Record<Range, string> : Record<Part, string> }
+type Texts = { [K in keyof (typeof TEXTS)['ja']]: (typeof TEXTS)['ja'][K] extends (...a: infer A) => string ? (...a: A) => string : (typeof TEXTS)['ja'][K] extends string ? string : (typeof TEXTS)['ja'][K] extends readonly string[] ? readonly string[] : K extends 'ranges' ? Record<Range, string> : K extends 'buckets' ? Record<Bucket, string> : Record<Part, string> }
 
 // The language of this session, set from Claude Code's language at start.
 let T: Texts = TEXTS.ja
@@ -591,15 +593,18 @@ export function applyArgs(current: Parts, args: string): Parts | string {
   return next
 }
 
-export const RANGES: Record<Range, number> = { '5h': 5 * HOUR, '24h': 24 * HOUR, '7d': 7 * 24 * HOUR, '30d': 30 * 24 * HOUR }
-const RANGE_KEYS: Range[] = ['5h', '24h', '7d', '30d']
+export const RANGES: Record<Exclude<Range, 'window'>, number> = { '5h': 5 * HOUR, '24h': 24 * HOUR, '7d': 7 * 24 * HOUR, '30d': 30 * 24 * HOUR }
+const RANGE_KEYS: Range[] = ['window', '5h', '24h', '7d', '30d']
+const DAY = 24 * HOUR
 
 /** The series of the history graphs: which field of a point, and of its reset. */
 const SERIES = [
   { used: 1, reset: 4, ms: 5 * HOUR, label: 'fiveHour' },
   { used: 2, reset: 5, ms: 7 * 24 * HOUR, label: 'week' },
-  { used: 3, reset: null, ms: 7 * 24 * HOUR, label: 'model' },
+  // the model's own weekly limit resets with the week
+  { used: 3, reset: 5, ms: 7 * 24 * HOUR, label: 'model' },
 ] as const
+type Series = (typeof SERIES)[number]
 
 /** Points apart by more than this have a gap between them. */
 const GAP = 2 * HISTORY_EVERY + MINUTE
@@ -630,47 +635,137 @@ export function runs(points: readonly Point[], value: (p: Point) => number | nul
   return out
 }
 
-function timeLabel(ms: number, r: Range): string {
+/** The time span a graph shows: the chosen range up to now, or the series' window from its last reset to its next. */
+export type Span = { from: number; to: number }
+export function spanOf(points: readonly Point[], series: Series, r: Range, now: number): Span {
+  if (r !== 'window') return { from: now - RANGES[r], to: now }
+  const latest = [...points].reverse().find(p => p[series.reset] !== null)
+  const reset = latest ? latest[series.reset]! * MINUTE : null
+  // a reset already past means a window not used since: show the span up to now
+  if (reset === null || reset <= now) return { from: now - series.ms, to: now }
+  return { from: reset - series.ms, to: reset }
+}
+
+type Bucket = '30m' | '1h' | '6h' | '1d'
+const BUCKET_MS: Record<Bucket, number> = { '30m': 30 * MINUTE, '1h': HOUR, '6h': 6 * HOUR, '1d': DAY }
+/** The slot a bar covers: about 10 to 30 bars over the span. */
+function bucketOf(span: Span): Bucket {
+  const length = span.to - span.from
+  if (length <= 6 * HOUR) return '30m'
+  if (length <= 2 * DAY) return '1h'
+  if (length <= 8 * DAY) return '6h'
+  return '1d'
+}
+
+/** What was used in each slot: the rise between points, a reset counting what came after it. */
+export function usedPerSlot(points: readonly Point[], used: 1 | 2 | 3, span: Span, slot: number): number[] {
+  const out = Array.from({ length: Math.ceil((span.to - span.from) / slot) }, () => 0)
+  let last: [number, number] | null = null
+  for (const p of points) {
+    const v = p[used]
+    const t = p[0] * MINUTE
+    if (v === null) {
+      last = null
+      continue
+    }
+    if (last !== null && t - last[0] <= GAP) {
+      // a fall of more than a point is a reset; a smaller one is rounding
+      const rise = v >= last[1] ? v - last[1] : last[1] - v > 1 ? v : 0
+      const i = Math.floor((t - span.from) / slot)
+      if (i >= 0 && i < out.length) out[i]! += rise
+    }
+    last = [t, v]
+  }
+  return out
+}
+
+/** The local hour or day starts within the span: where the faint lines go. */
+export function ticks(span: Span): number[] {
+  const out: number[] = []
+  const isDaily = span.to - span.from > 2 * DAY
+  const d = new Date(span.from)
+  if (isDaily) d.setHours(0, 0, 0, 0)
+  else d.setMinutes(0, 0, 0)
+  for (let guard = 0; guard < 400; guard++) {
+    if (isDaily) d.setDate(d.getDate() + 1)
+    else d.setHours(d.getHours() + 1)
+    if (d.getTime() >= span.to) break
+    out.push(d.getTime())
+  }
+  return out
+}
+
+function timeLabel(ms: number, span: Span): string {
   const d = new Date(ms)
-  return r === '5h' || r === '24h' ? `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}` : `${d.getMonth() + 1}/${d.getDate()}`
+  return span.to - span.from <= 2 * DAY ? `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}` : `${d.getMonth() + 1}/${d.getDate()}`
 }
 
-/** The elapsed share of a window at a point, from its saved reset time; null without one. */
-function elapsedAt(p: Point, reset: 4 | 5, ms: number): number | null {
-  const r = p[reset]
-  if (r === null) return null
-  return clamp((1 - (r * MINUTE - p[0] * MINUTE) / ms) * 100, 0, 100)
+/** The windows the points saw, by their reset times (ms), a few minutes' drift merged. */
+function resetsOf(points: readonly Point[], reset: 4 | 5): number[] {
+  const all = [...new Set(points.map(p => p[reset]).filter((v): v is number => v !== null))].sort((a, b) => a - b)
+  const out: number[] = []
+  for (const r of all) if (out.length === 0 || r - out[out.length - 1]! > 10) out.push(r)
+  return out.map(r => r * MINUTE)
 }
 
-/** A history graph: the used share as a line, the elapsed share dotted, 0 to 100%. */
-export function historySvg(points: readonly Point[], series: (typeof SERIES)[number], r: Range, now: number, width = 320): string {
+/**
+ * A history graph, 0 to 100%: the used share as a line, the even pace of each
+ * window (its start to its reset) dotted, what was used in each slot as bars
+ * on their own scale, and a faint line at each hour or day.
+ */
+export function historySvg(points: readonly Point[], series: Series, r: Range, now: number, width = 320): string {
   const height = 84
   const left = 30
   const right = width - 6
   const top = 6
   const bottom = 66
-  const from = now - RANGES[r]
-  const x = (t: number) => left + ((t - from) / RANGES[r]) * (right - left)
+  const span = spanOf(points, series, r, now)
+  const length = span.to - span.from
+  const x = (t: number) => left + ((clamp(t, span.from, span.to) - span.from) / length) * (right - left)
   const y = (v: number) => bottom - (clamp(v, 0, 100) / 100) * (bottom - top)
-  const inRange = points.filter(p => p[0] * MINUTE >= from - GAP)
-  const line = (run: [number, number][]) => run.map(([t, v]) => `${x(Math.max(t, from)).toFixed(1)},${y(v).toFixed(1)}`).join(' ')
+  const inRange = points.filter(p => p[0] * MINUTE >= span.from - GAP && p[0] * MINUTE <= span.to)
+  const line = (run: [number, number][]) => run.map(([t, v]) => `${x(t).toFixed(1)},${y(v).toFixed(1)}`).join(' ')
   const out = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="sans-serif" font-size="10" fill="#b4b4b4">`,
     `<rect x="${left}" y="${top}" width="${right - left}" height="${bottom - top}" fill="#80808018"/>`,
+  ]
+  for (const t of ticks(span)) out.push(`<line x1="${x(t).toFixed(1)}" y1="${top}" x2="${x(t).toFixed(1)}" y2="${bottom}" stroke="#80808030"/>`)
+  out.push(
     `<line x1="${left}" y1="${y(50)}" x2="${right}" y2="${y(50)}" stroke="#80808040"/>`,
     `<line x1="${left}" y1="${y(100)}" x2="${right}" y2="${y(100)}" stroke="#d0505080"/>`,
     `<text x="${left - 4}" y="${y(100) + 4}" text-anchor="end">100</text>`,
     `<text x="${left - 4}" y="${y(50) + 4}" text-anchor="end">50</text>`,
     `<text x="${left - 4}" y="${y(0) + 4}" text-anchor="end">0</text>`,
-    `<text x="${left}" y="${height - 4}">${timeLabel(from, r)}</text>`,
-    `<text x="${right}" y="${height - 4}" text-anchor="end">${timeLabel(now, r)}</text>`,
-  ]
-  if (series.reset !== null) {
-    const reset = series.reset
-    for (const run of runs(inRange, p => elapsedAt(p, reset, series.ms), 5)) {
-      out.push(`<polyline points="${line(run)}" fill="none" stroke="#e0a030" stroke-width="1.5" stroke-dasharray="3 3"/>`)
-    }
+    `<text x="${left}" y="${height - 4}">${timeLabel(span.from, span)}</text>`,
+    `<text x="${right}" y="${height - 4}" text-anchor="end">${timeLabel(span.to, span)}</text>`,
+  )
+  // bars: their own scale, the tallest at 40% of the plot, its figure in the corner
+  const bucket = bucketOf(span)
+  const slot = BUCKET_MS[bucket]
+  const slots = usedPerSlot(points, series.used, span, slot)
+  const tallest = Math.max(...slots)
+  if (tallest > 0) {
+    const barTop = (bottom - top) * 0.4
+    slots.forEach((v, i) => {
+      if (v <= 0) return
+      const x0 = x(span.from + i * slot)
+      const x1 = x(span.from + (i + 1) * slot)
+      const tall = (v / tallest) * barTop
+      out.push(`<rect x="${(x0 + 0.5).toFixed(1)}" y="${(bottom - tall).toFixed(1)}" width="${Math.max(1, x1 - x0 - 1).toFixed(1)}" height="${tall.toFixed(1)}" fill="#4a90d9" fill-opacity="0.35"/>`)
+    })
+    out.push(`<text x="${right - 2}" y="${top + 10}" text-anchor="end">+${tallest.toFixed(1)}%/${T.buckets[bucket]}</text>`)
   }
+  // the even pace of each window: a straight line from its start (0%) to its reset (100%)
+  for (const reset of resetsOf(points, series.reset)) {
+    const start = reset - series.ms
+    const a = Math.max(start, span.from)
+    const b = Math.min(reset, span.to)
+    if (b <= a) continue
+    const pct = (t: number) => ((t - start) / series.ms) * 100
+    out.push(`<line x1="${x(a).toFixed(1)}" y1="${y(pct(a)).toFixed(1)}" x2="${x(b).toFixed(1)}" y2="${y(pct(b)).toFixed(1)}" stroke="#e0a030" stroke-width="1.5" stroke-dasharray="3 3"/>`)
+  }
+  // now, inside a window that runs on past it
+  if (now > span.from && now < span.to) out.push(`<line x1="${x(now).toFixed(1)}" y1="${top}" x2="${x(now).toFixed(1)}" y2="${bottom}" stroke="#b4b4b480"/>`)
   for (const run of runs(inRange, p => p[series.used])) {
     if (run.length === 1) {
       const [t, v] = run[0]!
@@ -684,13 +779,13 @@ export function historySvg(points: readonly Point[], series: (typeof SERIES)[num
 }
 
 /** The same as one row of block characters: the highest share in each cell, a space where nothing was recorded. */
-export function sparkline(points: readonly Point[], used: 1 | 2 | 3, r: Range, now: number, cells = 40): string {
+export function sparkline(points: readonly Point[], used: 1 | 2 | 3, span: Span, cells = 40): string {
   const blocks = '▁▂▃▄▅▆▇█'
-  const from = now - RANGES[r]
+  const length = span.to - span.from
   const top: (number | null)[] = Array.from({ length: cells }, () => null)
   for (const p of points) {
     const v = p[used]
-    const i = Math.floor(((p[0] * MINUTE - from) / RANGES[r]) * cells)
+    const i = Math.floor(((p[0] * MINUTE - span.from) / length) * cells)
     if (v === null || i < 0 || i >= cells) continue
     top[i] = Math.max(top[i] ?? 0, v)
   }
@@ -719,9 +814,11 @@ async function detailPage($: EngineInterface, e: Parameters<EngineInterface['ui'
       ))}
     </Box>
   )
-  const from = now - RANGES[r]
-  const inRange = points.filter(p => p[0] * MINUTE >= from)
-  if (inRange.length === 0) {
+  const inSpan = (series: Series) => {
+    const span = spanOf(points, series, r, now)
+    return points.filter(p => p[0] * MINUTE >= span.from && p[0] * MINUTE <= span.to && p[series.used] !== null)
+  }
+  if (SERIES.every(series => inSpan(series).length === 0)) {
     return (
       <Box flexDirection="column" gap={1}>
         {head}
@@ -733,10 +830,11 @@ async function detailPage($: EngineInterface, e: Parameters<EngineInterface['ui'
   const modelName = [...(await read($, scoped))][0]?.model ?? 'Fable'
   const graphs = []
   for (const series of SERIES) {
-    if (!inRange.some(p => p[series.used] !== null)) continue
+    const inRange = inSpan(series)
+    if (inRange.length === 0) continue
     if (series.label === 'model' && !shown.model) continue
     const label = series.label === 'model' ? modelName : T[series.label]
-    const latest = [...inRange].reverse().find(p => p[series.used] !== null)
+    const latest = inRange[inRange.length - 1]
     graphs.push(
       <Box flexDirection="column">
         <Text>
@@ -746,7 +844,7 @@ async function detailPage($: EngineInterface, e: Parameters<EngineInterface['ui'
         {isGraphic && Svg ? (
           <Svg source={historySvg(points, series, r, now, svgWidth)} width={svgWidth} height={84} alt={`${label} ${T.historyTitle} ${T.ranges[r]}`} />
         ) : (
-          <Text>{sparkline(points, series.used, r, now, clamp(columns - 2, 10, 120))}</Text>
+          <Text>{sparkline(points, series.used, spanOf(points, series, r, now), clamp(columns - 2, 10, 120))}</Text>
         )}
       </Box>,
     )

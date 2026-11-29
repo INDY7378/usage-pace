@@ -1,7 +1,8 @@
+import type { Point } from '../types'
 import { expect, mock, test } from 'claude-code/testing'
 import type { CommandRunInput, On } from 'claude-code'
 
-import { applyArgs, contextLevel, contextPercent, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, sparkline, statusLine, tokens } from './register'
+import { applyArgs, contextLevel, contextPercent, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, spanOf, sparkline, ticks, usedPerSlot, statusLine, tokens } from './register'
 
 const HOUR = 3_600_000
 const NOW = Date.parse('2026-11-08T12:00:00Z')
@@ -382,11 +383,34 @@ test('the history graph and its terminal line', () => {
   const svg = historySvg(points, { used: 1, reset: 4, ms: 5 * HOUR, label: 'fiveHour' }, '5h', NOW)
   expect(svg).toContain('<polyline')
   expect(svg).toContain('stroke-dasharray')
-  const line = sparkline(points, 1, '5h', NOW, 10)
+  // the rise per slot, as bars
+  expect(svg).toContain('fill-opacity="0.35"')
+  const line = sparkline(points, 1, { from: NOW - 5 * HOUR, to: NOW }, 10)
   expect(line.length).toBe(10)
   // the first 4 hours have nothing recorded
   expect(line.slice(0, 8).trim()).toBe('')
   expect(line.slice(-1)).not.toBe(' ')
+})
+
+test('reset to reset, the even pace, bars and hour lines', () => {
+  const t0 = NOW / MIN
+  // the 5-hour window resets in an hour: it started 4 hours ago
+  const points = [
+    [t0 - 30, 10, 40, null, t0 + 60, t0 + 3000],
+    [t0 - 25, 16, 41, null, t0 + 60, t0 + 3000],
+    [t0 - 20, 20, 41, null, t0 + 60, t0 + 3000],
+  ] as never as Point[]
+  const series = { used: 1, reset: 4, ms: 5 * HOUR, label: 'fiveHour' } as const
+  expect(spanOf(points, series, 'window', NOW)).toEqual({ from: NOW + HOUR - 5 * HOUR, to: NOW + HOUR })
+  expect(spanOf(points, series, '24h', NOW)).toEqual({ from: NOW - 24 * HOUR, to: NOW })
+  // a reset counts what came after it; a small fall is rounding
+  const after = [...points, [t0 - 15, 3, 41, null, t0 + 300, t0 + 3000], [t0 - 10, 2.5, 41, null, t0 + 300, t0 + 3000]] as never as Point[]
+  expect(usedPerSlot(after, 1, { from: NOW - HOUR, to: NOW }, 30 * MIN).reduce((a, b) => a + b, 0)).toBe(6 + 4 + 3)
+  expect(ticks({ from: NOW - 5 * HOUR + 1, to: NOW }).length).toBe(4)
+  const svg = historySvg(points, series, 'window', NOW)
+  // one straight dotted line: from the window's start (0%) to its reset (100%)
+  expect(svg.match(/stroke-dasharray/g)?.length).toBe(1)
+  expect(svg).toContain('+10.0%/30分')
 })
 
 test('a saved reading: the old list, and with its time', () => {
@@ -430,6 +454,8 @@ test('the details page: its button, the graphs, and back', async ($, on) => {
     expect((await ui.find({ type: 'Text', text: /件/ }))?.text).toContain('6 件')
     await ui.press({ key: 'range-5h' })
     expect((await ui.find({ type: 'Text', text: /使用率の推移/ }))?.text).toContain('5時間')
+    await ui.press({ key: 'range-window' })
+    expect((await ui.find({ type: 'Text', text: /使用率の推移/ }))?.text).toContain('リセット間')
     await ui.press({ key: 'back' })
     expect(await ui.find({ type: 'Text', text: /使用率の推移/ })).toBe(undefined)
     await ui.unmount()

@@ -20,7 +20,8 @@ export type Point = [number, number | null, number | null, number | null, number
 export type View = 'main' | 'detail'
 
 /** How far back the history graphs reach. */
-export type Range = '5h' | '24h' | '7d' | '30d'
+/** The details page's span: from the last reset to the next ('window'), or back from now. */
+export type Range = 'window' | '5h' | '24h' | '7d' | '30d'
 
 declare module 'claude-code' {
   interface PluginState {

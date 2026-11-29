@@ -2,7 +2,7 @@ import type { Point } from '../types'
 import { expect, mock, test } from 'claude-code/testing'
 import type { CommandRunInput, On } from 'claude-code'
 
-import { applyArgs, contextLevel, contextPercent, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, axisLabels, spanOf, sparkline, ticks, usedPerSlot, statusLine, tokens } from './register'
+import { applyArgs, contextLevel, contextPercent, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, axisLabels, nowText, paceBar, spanOf, sparkline, ticks, usedPerSlot, statusLine, tokens } from './register'
 
 const HOUR = 3_600_000
 const NOW = Date.parse('2026-11-08T12:00:00Z')
@@ -464,4 +464,16 @@ test('the details page: its button, the graphs, and back', async ($, on) => {
     expect(await ui.find({ type: 'Text', text: /使用率の推移/ })).toBe(undefined)
     await ui.unmount()
   }
+})
+
+test('the meters as text for the chat', () => {
+  expect(paceBar(50, 25, 8)).toBe('██┃█░░░░')
+  expect(paceBar(10, null, 10)).toBe('█░░░░░░░░░')
+  const p = pace({ kind: 'five_hour', percentUsed: 18, resetsAt: new Date(NOW + 2 * HOUR).toISOString() }, NOW)!
+  const text = nowText([p], { window: 1_000_000, tokens: 240_000, percent: 24 }, NOW)
+  expect(text).toContain('**5時間** 18%')
+  expect(text).toContain('経過 60.0%')
+  expect(text).toContain('あと 2h 0m')
+  expect(text).toContain('**コンテキスト** 24%')
+  expect(nowText([], { window: 0 }, NOW)).toContain('まだ読み取りが無い')
 })

@@ -20,6 +20,9 @@ const TEXTS = {
     projected: (v: string) => `${v}見込み`,
     elapsedShort: '経過',
     projectedShort: '見込み',
+    nowTitle: (at: string) => `使用量のペース(${at} 時点)`,
+    resetIn: (clock: string, left: string) => `${clock} リセット(あと ${left})`,
+    noReading: 'まだ読み取りが無い(最初の返答の後に出る)',
     used: '使用',
     untilReset: 'リセットまで',
     resetClock: (c: string) => `(${c})`,
@@ -53,6 +56,7 @@ const TEXTS = {
       '          clock(パネルの見出しにリセットの時刻) / model(モデル別の週間: Fable) / all',
       '/usage-pace line tiny     入力欄の下の1行を詰めて出す(line on で元に戻る)',
       '/usage-pace status        今の設定',
+      '/usage-pace now           今の使用量を文字でチャットに出す(スマホでも見える)',
     ],
   },
   en: {
@@ -67,6 +71,9 @@ const TEXTS = {
     projected: (v: string) => `${v} projected`,
     elapsedShort: 'elapsed',
     projectedShort: 'projected',
+    nowTitle: (at: string) => `Usage pace (as of ${at})`,
+    resetIn: (clock: string, left: string) => `resets ${clock} (in ${left})`,
+    noReading: 'No reading yet (it comes with the first response)',
     used: 'used',
     untilReset: 'resets in',
     resetClock: (c: string) => ` (${c})`,
@@ -100,6 +107,7 @@ const TEXTS = {
       '          clock (reset time in the pane headings) / model (per-model weekly: Fable) / all',
       '/usage-pace line tiny     the line under the prompt, packed (line on: back to full)',
       '/usage-pace status        the current settings',
+      '/usage-pace now           The usage now, as text in the chat (the phone shows it too)',
     ],
   },
 } as const
@@ -297,6 +305,33 @@ export function statusLine(paces: Pace[], contextPct: number | null = null, isSt
   if (isStale && items.length > 0) items[items.length - 1] += ` (${T.staleTag})`
   if (contextPct !== null) items.push(`[C] ${contextPct}%`)
   return items.length === 0 ? undefined : items.join(' , ')
+}
+
+/** A text bar, `cells` wide: the used share filled, the elapsed share marked with ┃. */
+export function paceBar(used: number, elapsed: number | null, cells = 20): string {
+  const filled = Math.round((clamp(used, 0, 100) / 100) * cells)
+  const bar = [...'█'.repeat(filled) + '░'.repeat(cells - filled)]
+  if (elapsed !== null) bar[Math.min(cells - 1, Math.floor((clamp(elapsed, 0, 100) / 100) * cells))] = '┃'
+  return bar.join('')
+}
+
+/** The meters as a few lines of markdown, for the chat: what every screen, the phone's too, shows. */
+export function nowText(paces: Pace[], c: Context, at: number, isStale = false): string {
+  const d = new Date(at)
+  const lines = [`**${T.nowTitle(`${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`)}**`, '']
+  if (paces.length === 0) lines.push(T.noReading)
+  for (const p of paces) {
+    const estimate = p.projected === null ? '-' : pct(p.projected)
+    const stale = isStale ? ` (${T.staleTag})` : ''
+    lines.push(`**${p.label}** ${usedPct(p.used)}${stale} \`${paceBar(p.used, p.elapsed)}\``)
+    const details = [`${T.elapsedShort} ${pct(p.elapsed)}`, `${T.projectedShort} ${estimate}`, T.resetIn(resetClock(p), duration(p.remainingMs))]
+    lines.push(`${details.join(' · ')}${p.note !== null ? ` · ${p.note}` : ''}`, '')
+  }
+  const percent = contextPercent(c)
+  if (percent !== null && c.tokens !== undefined) {
+    lines.push(`**${T.context}** ${percent}% \`${paceBar(percent, null)}\` ${tokens(c.tokens)} / ${tokens(c.window, true)}`)
+  }
+  return lines.join('\n').trim()
 }
 
 async function currentPaces($: EngineInterface): Promise<Pace[]> {
@@ -898,7 +933,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'usage-pace',
       description: T.description,
-      argumentHint: '[pace|context|line|clock|model|all] [on|off|tiny] | status',
+      argumentHint: '[pace|context|line|clock|model|all] [on|off|tiny] | status | now',
     })
     const saved = await storeGet($, STORE_PARTS)
     const restored = savedParts(saved)
@@ -926,6 +961,10 @@ export const register: Register = on => {
       return { text: opened.isPlaced ? T.opened : T.notOpened(opened.reason) }
     }
     if (args === 'status') return { text: describe(current) }
+    if (args === 'now') {
+      await refresh($)
+      return { text: nowText(await currentPaces($), await read($, context), await $.clock.now(), await read($, stale)) }
+    }
     const next = applyArgs(current, args)
     if (typeof next === 'string') return { text: next }
     await update($, parts, () => next)

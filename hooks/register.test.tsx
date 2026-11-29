@@ -409,8 +409,10 @@ test('reset to reset, the even pace, bars and hour lines', () => {
   expect(ticks({ from: NOW - 5 * HOUR + 1, to: NOW }).length).toBe(4)
   const svg = historySvg(points, series, 'window', NOW)
   // one straight dotted line: from the window's start (0%) to its reset (100%)
-  expect(svg.match(/stroke-dasharray/g)?.length).toBe(1)
-  expect(svg).toContain('+6.0%/10分')
+  expect(svg.match(/stroke-dasharray="3 3"/g)?.length).toBe(1)
+  // the even pace per slot: 10 minutes of 5 hours
+  expect(svg).toContain('stroke-dasharray="2 3"')
+  expect(svg).toContain('最大 +6.0% / 等速 +3.3%(10分ごと)')
   // 16:00 to 21:00 local (JST): the hours between, the ones too near an end left out
   expect(axisLabels({ from: NOW - 5 * HOUR - 23 * MIN, to: NOW + 23 * MIN }, 30, 314).map(l => l.text)).toEqual(['15:37', '17', '18', '19', '20', '21:23'])
 })

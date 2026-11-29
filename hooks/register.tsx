@@ -33,9 +33,10 @@ const TEXTS = {
     back: '戻る',
     historyTitle: '使用率の推移',
     ranges: { window: 'リセット間', '5h': '5時間', '24h': '24時間', '7d': '7日', '30d': '30日' },
+    barsLabel: (most: string, even: string, slot: string) => `最大 +${most}% / 等速 +${even}%(${slot}ごと)`,
     buckets: { '10m': '10分', '30m': '30分', '1h': '1時間', '6h': '6時間', '1d': '1日' },
     noHistory: 'まだ記録が無い(5分ごとに記録する。どれかのチャットが開いている間だけ)',
-    historyNote: (n: number, since: string) => `${n} 件(${since} から、5分ごと)。線は使用率、点線は経過(開始からリセットまで等倍のペース)、棒は区間ごとに使った量(右上が最大の棒)、縦の薄い線は毎時か毎日、空白は記録の無い間`,
+    historyNote: (n: number, since: string) => `${n} 件(${since} から、5分ごと)。線は使用率、点線は経過(開始からリセットまで等倍のペース)、棒は区間ごとに使った量(右上が最大の棒と等速の量、横の破線が等速)、縦の薄い線は毎時か毎日、空白は記録の無い間`,
     usedLine: '使用率',
     compactStart: 'compact を始めた',
     compactSkip: (why: string) => `compact しなかった: ${why}`,
@@ -79,9 +80,10 @@ const TEXTS = {
     back: 'Back',
     historyTitle: 'Usage over time',
     ranges: { window: 'Reset to reset', '5h': '5 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' },
+    barsLabel: (most: string, even: string, slot: string) => `most +${most}% / even +${even}% (per ${slot})`,
     buckets: { '10m': '10 min', '30m': '30 min', '1h': '1 hour', '6h': '6 hours', '1d': '1 day' },
     noHistory: 'Nothing recorded yet (a point every 5 minutes, while any chat is open)',
-    historyNote: (n: number, since: string) => `${n} points (since ${since}, every 5 minutes). Line: used; dotted: elapsed (an even pace from the window's start to its reset); bars: used in each slot (the top right gives the tallest); faint lines: each hour or day; gaps: nothing recorded`,
+    historyNote: (n: number, since: string) => `${n} points (since ${since}, every 5 minutes). Line: used; dotted: elapsed (an even pace from the window's start to its reset); bars: used in each slot (the top right gives the tallest and the even pace; the dashed level line is the even pace); faint lines: each hour or day; gaps: nothing recorded`,
     usedLine: 'used',
     compactStart: 'Compacting',
     compactSkip: (why: string) => `Not compacted: ${why}`,
@@ -767,22 +769,25 @@ export function historySvg(points: readonly Point[], series: Series, r: Range, n
   for (const label of axisLabels(span, left, right)) {
     out.push(`<text x="${label.x.toFixed(1)}" y="${height - 4}" text-anchor="${label.anchor}">${label.text}</text>`)
   }
-  // bars: their own scale, the tallest at 40% of the plot, its figure in the corner
+  // bars: their own scale, the taller of the tallest bar and the even pace at
+  // 40% of the plot; the even pace per slot dashed across them
   const bucket = bucketOf(span)
   const slot = BUCKET_MS[bucket]
   const slots = usedPerSlot(points, series.used, span, slot)
   const tallest = Math.max(...slots)
-  if (tallest > 0) {
-    const barTop = (bottom - top) * 0.4
-    slots.forEach((v, i) => {
-      if (v <= 0) return
-      const x0 = x(span.from + i * slot)
-      const x1 = x(span.from + (i + 1) * slot)
-      const tall = (v / tallest) * barTop
-      out.push(`<rect x="${(x0 + 0.5).toFixed(1)}" y="${(bottom - tall).toFixed(1)}" width="${Math.max(1, x1 - x0 - 1).toFixed(1)}" height="${tall.toFixed(1)}" fill="#4a90d9" fill-opacity="0.35"/>`)
-    })
-    out.push(`<text x="${right - 2}" y="${top + 10}" text-anchor="end">+${tallest.toFixed(1)}%/${T.buckets[bucket]}</text>`)
-  }
+  const evenPerSlot = (slot / series.ms) * 100
+  const scale = Math.max(tallest, evenPerSlot)
+  const barTop = (bottom - top) * 0.4
+  slots.forEach((v, i) => {
+    if (v <= 0) return
+    const x0 = x(span.from + i * slot)
+    const x1 = x(span.from + (i + 1) * slot)
+    const tall = (v / scale) * barTop
+    out.push(`<rect x="${(x0 + 0.5).toFixed(1)}" y="${(bottom - tall).toFixed(1)}" width="${Math.max(1, x1 - x0 - 1).toFixed(1)}" height="${tall.toFixed(1)}" fill="#4a90d9" fill-opacity="0.35"/>`)
+  })
+  const evenY = bottom - (evenPerSlot / scale) * barTop
+  out.push(`<line x1="${left}" y1="${evenY.toFixed(1)}" x2="${right}" y2="${evenY.toFixed(1)}" stroke="#e0a030" stroke-opacity="0.7" stroke-dasharray="2 3"/>`)
+  out.push(`<text x="${right - 2}" y="${top + 10}" text-anchor="end">${T.barsLabel(tallest.toFixed(1), evenPerSlot.toFixed(1), T.buckets[bucket])}</text>`)
   // the even pace of each window: a straight line from its start (0%) to its reset (100%)
   for (const reset of resetsOf(points, series.reset)) {
     const start = reset - series.ms

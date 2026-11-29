@@ -32,7 +32,7 @@ Four parts, each of which can be turned on or off.
 **Details (the `Details` button in the pane)**
 - Graphs of the 5-hour, weekly and per-model weekly usage over time, over reset to reset / 5 hours / 24 hours / 7 days / 30 days. Reset to reset runs from the last reset to the next
 - The line is the used share, the dotted line the elapsed share (an even pace from the window's start to its reset). Above the dotted line, the pace runs ahead
-- Bars: what was used in each slot (10 minutes to a day). The figure at the top right is the tallest bar
+- Bars: what was used in each slot (10 minutes to a day). The dashed level line is what an even pace uses per slot; the top right gives the tallest bar and that even amount
 - Faint vertical lines: each hour (each day over longer ranges)
 - A point every 5 minutes, shared by every chat, kept for 60 days. Nothing is recorded while no chat is open, which shows as a gap
 - `Back` returns to the meters

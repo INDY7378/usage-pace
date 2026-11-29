@@ -14,7 +14,7 @@ export type Parts = { pace: boolean; context: boolean; line: boolean; tiny: bool
  * One point of the usage history, every 5 minutes: [minutes since the epoch, 5-hour %, weekly %,
  * per-model weekly %, the 5-hour reset and the weekly reset in minutes]; null where a window had no reading.
  */
-export type Point = [number, number | null, number | null, number | null, number | null, number | null]
+export type Point = [number, number | null, number | null, number | null, number | null, number | null, number | null]
 
 /** The pane's page: the meters, or the details (the history graphs). */
 export type View = 'main' | 'detail'

@@ -544,11 +544,13 @@ async function refresh($: EngineInterface): Promise<void> {
 }
 
 const HISTORY_EVERY = 5 * MINUTE
+// when this chat last added a point or found a recent one (module state: a reload reads again)
+let lastRecordAt = 0
 // 60 days of a point every 5 minutes, about 0.7 MB
 const HISTORY_MAX = 60 * 24 * 12
 
 function isPoint(v: unknown): v is Point {
-  return Array.isArray(v) && typeof v[0] === 'number' && v.length === 6
+  return Array.isArray(v) && typeof v[0] === 'number' && v.length === 7
 }
 
 /** The saved history, oldest first; [] when there is none or it is broken. */
@@ -565,18 +567,24 @@ export function pointOf(list: readonly Limit[], now: number): Point | null {
   const f = find('seven_day_model')
   if (!s && !w && !f) return null
   const used = (l: Limit | undefined) => (l === undefined ? null : Math.round(l.percentUsed * 10) / 10)
-  return [Math.round(now / MINUTE), used(s), used(w), used(f), minutes(s?.resetsAt), minutes(w?.resetsAt)]
+  return [Math.round(now / MINUTE), used(s), used(w), used(f), minutes(s?.resetsAt), minutes(w?.resetsAt), minutes(f?.resetsAt)]
 }
 
 /** Adds a point every 5 minutes, shared by every chat: a chat that finds a recent one adds none. */
 async function recordHistory($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
+  // the history is large: read it only once a point may be due
+  if (now - lastRecordAt < HISTORY_EVERY - MINUTE / 2) return
   const shown = [...(await read($, limits)), ...(await read($, scoped))]
   const point = pointOf(shown, now)
   if (!point) return
   const list = savedHistory(await storeGet($, STORE_HISTORY))
   const last = list[list.length - 1]
-  if (last && (point[0] - last[0]) * MINUTE < HISTORY_EVERY - MINUTE / 2) return
+  if (last && (point[0] - last[0]) * MINUTE < HISTORY_EVERY - MINUTE / 2) {
+    lastRecordAt = last[0] * MINUTE
+    return
+  }
+  lastRecordAt = now
   list.push(point)
   await storeSet($, STORE_HISTORY, list.slice(-HISTORY_MAX))
 }
@@ -638,8 +646,7 @@ const DAY = 24 * HOUR
 const SERIES = [
   { used: 1, reset: 4, ms: 5 * HOUR, label: 'fiveHour' },
   { used: 2, reset: 5, ms: 7 * 24 * HOUR, label: 'week' },
-  // the model's own weekly limit resets with the week
-  { used: 3, reset: 5, ms: 7 * 24 * HOUR, label: 'model' },
+  { used: 3, reset: 6, ms: 7 * 24 * HOUR, label: 'model' },
 ] as const
 type Series = (typeof SERIES)[number]
 
@@ -765,7 +772,7 @@ export function axisLabels(span: Span, left: number, right: number): { x: number
 }
 
 /** The windows the points saw, by their reset times (ms), a few minutes' drift merged. */
-function resetsOf(points: readonly Point[], reset: 4 | 5): number[] {
+function resetsOf(points: readonly Point[], reset: 4 | 5 | 6): number[] {
   const all = [...new Set(points.map(p => p[reset]).filter((v): v is number => v !== null))].sort((a, b) => a - b)
   const out: number[] = []
   for (const r of all) if (out.length === 0 || r - out[out.length - 1]! > 10) out.push(r)

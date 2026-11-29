@@ -359,18 +359,18 @@ test('a history point, and the runs a graph draws', () => {
     { kind: 'seven_day', percentUsed: 60.04, resetsAt: at(84 * HOUR) },
     { kind: 'seven_day_model', percentUsed: 21, model: 'Fable', resetsAt: at(-HOUR) },
   ]
-  expect(pointOf(list, NOW)).toEqual([NOW / MIN, 32, 60, null, (NOW + 2 * HOUR) / MIN, (NOW + 84 * HOUR) / MIN])
+  expect(pointOf(list, NOW)).toEqual([NOW / MIN, 32, 60, null, (NOW + 2 * HOUR) / MIN, (NOW + 84 * HOUR) / MIN, null])
   expect(pointOf([], NOW)).toBe(null)
-  expect(savedHistory([[1, 2, 3, null, 4, 5], 'x', [1]])).toEqual([[1, 2, 3, null, 4, 5]])
+  expect(savedHistory([[1, 2, 3, null, 4, 5, 6], [1, 2, 3, null, 4, 5], 'x', [1]])).toEqual([[1, 2, 3, null, 4, 5, 6]])
   expect(savedHistory(undefined)).toEqual([])
 
   const t0 = NOW / MIN
   const points = [
-    [t0, 10, null, null, null, null],
-    [t0 + 5, 12, null, null, null, null],
+    [t0, 10, null, null, null, null, null],
+    [t0 + 5, 12, null, null, null, null, null],
     // 30 minutes with nothing recorded: a gap
-    [t0 + 35, 14, null, null, null, null],
-    [t0 + 40, 2, null, null, null, null],
+    [t0 + 35, 14, null, null, null, null, null],
+    [t0 + 40, 2, null, null, null, null, null],
   ] as const
   expect(runs(points as never, p => p[1]).map(r => r.length)).toEqual([2, 2])
   // a fall past `drop` (a reset) starts a run too
@@ -379,7 +379,7 @@ test('a history point, and the runs a graph draws', () => {
 
 test('the history graph and its terminal line', () => {
   const t0 = NOW / MIN
-  const points = Array.from({ length: 12 }, (_, i) => [t0 - 55 + i * 5, i * 9, 40, null, t0 + 60, t0 + 3000] as never)
+  const points = Array.from({ length: 12 }, (_, i) => [t0 - 55 + i * 5, i * 9, 40, null, t0 + 60, t0 + 3000, null] as never)
   const svg = historySvg(points, { used: 1, reset: 4, ms: 5 * HOUR, label: 'fiveHour' }, '5h', NOW)
   expect(svg).toContain('<polyline')
   expect(svg).toContain('stroke-dasharray')
@@ -396,15 +396,15 @@ test('reset to reset, the even pace, bars and hour lines', () => {
   const t0 = NOW / MIN
   // the 5-hour window resets in an hour: it started 4 hours ago
   const points = [
-    [t0 - 30, 10, 40, null, t0 + 60, t0 + 3000],
-    [t0 - 25, 16, 41, null, t0 + 60, t0 + 3000],
-    [t0 - 20, 20, 41, null, t0 + 60, t0 + 3000],
+    [t0 - 30, 10, 40, null, t0 + 60, t0 + 3000, null],
+    [t0 - 25, 16, 41, null, t0 + 60, t0 + 3000, null],
+    [t0 - 20, 20, 41, null, t0 + 60, t0 + 3000, null],
   ] as never as Point[]
   const series = { used: 1, reset: 4, ms: 5 * HOUR, label: 'fiveHour' } as const
   expect(spanOf(points, series, 'window', NOW)).toEqual({ from: NOW + HOUR - 5 * HOUR, to: NOW + HOUR })
   expect(spanOf(points, series, '24h', NOW)).toEqual({ from: NOW - 24 * HOUR, to: NOW })
   // a reset counts what came after it; a small fall is rounding
-  const after = [...points, [t0 - 15, 3, 41, null, t0 + 300, t0 + 3000], [t0 - 10, 2.5, 41, null, t0 + 300, t0 + 3000]] as never as Point[]
+  const after = [...points, [t0 - 15, 3, 41, null, t0 + 300, t0 + 3000, null], [t0 - 10, 2.5, 41, null, t0 + 300, t0 + 3000, null]] as never as Point[]
   expect(usedPerSlot(after, 1, { from: NOW - HOUR, to: NOW }, 10 * MIN).reduce((a, b) => a + b, 0)).toBe(6 + 4 + 3)
   expect(ticks({ from: NOW - 5 * HOUR + 1, to: NOW }).length).toBe(4)
   const svg = historySvg(points, series, 'window', NOW)
@@ -446,7 +446,7 @@ test('the details page: its button, the graphs, and back', async ($, on) => {
   chat(on, store)
   on('session.authorize', () => ({ value: null }))
   const t0 = NOW / MIN
-  store.set('history', Array.from({ length: 6 }, (_, i) => [t0 - 25 + i * 5, 10 + i, 80 + i, null, t0 + 60, t0 + 900]))
+  store.set('history', Array.from({ length: 6 }, (_, i) => [t0 - 25 + i * 5, 10 + i, 80 + i, null, t0 + 60, t0 + 900, null]))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
 

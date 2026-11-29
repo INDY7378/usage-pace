@@ -29,13 +29,14 @@ Four parts, each of which can be turned on or off.
 - Yellow from 50%, orange from 70%, red from 85%
 - The `compact` button below makes the same summary as `/compact` (after the reply, if one is in progress)
 
-**Details (`▶ Details` at the bottom of the pane)**
+**Details (`▼ Details` at the bottom of the pane)**
 - Graphs of the 5-hour, weekly and per-model weekly usage over time, over reset to reset / 5 hours / 24 hours / 7 days / 30 days. Reset to reset runs from the last reset to the next
 - The line is the used share, the dotted line the elapsed share (an even pace from the window's start to its reset). Above the dotted line, the pace runs ahead
 - Bars: what was used in each slot (10 minutes to a day). The dashed level line is what an even pace uses per slot; the top right gives the tallest bar and that even amount
 - Faint vertical lines: each hour (each day over longer ranges)
 - A point every 5 minutes, shared by every chat, kept for 60 days. Nothing is recorded while no chat is open, which shows as a gap
-- `▶ Details` unfolds them under the meters; pressing it again folds them
+- `▼ Details` unfolds or folds them under the meters (unfolded at first)
+- `/usage-pace expand` / `/usage-pace collapse` unfolds or folds the details in every open chat at once; new chats follow it
 
 **The line under the prompt (`line`)**
 - `[S] 32% 2h55m e: 76.8% , [W] 34% 5d19h e: 200.9% (-84h) , [F] 21% 15h e: 22.1% , [C] 42%`

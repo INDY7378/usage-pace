@@ -33,6 +33,8 @@ const TEXTS = {
     noContext: 'コンテキスト: まだ値が無い(Claude の返答が来ると出る)',
     nothing: '表示するものが無い(/usage-pace pace on などで出す)',
     detail: '詳細',
+    expanded: '全チャットの詳細を展開した',
+    collapsed: '全チャットの詳細を折りたたんだ',
     historyTitle: '使用率の推移',
     ranges: { window: 'リセット間', '5h': '5時間', '24h': '24時間', '7d': '7日', '30d': '30日' },
     barsLabel: (most: string, even: string, slot: string) => `最大 +${most}% / 等速 +${even}%(${slot}ごと)`,
@@ -56,6 +58,7 @@ const TEXTS = {
       '/usage-pace line tiny     入力欄の下の1行を詰めて出す(line on で元に戻る)',
       '/usage-pace status        今の設定',
       '/usage-pace now           今の使用量を文字でチャットに出す(スマホでも見える)',
+      '/usage-pace expand|collapse  全チャットの詳細を展開 / 折りたたみ',
     ],
   },
   en: {
@@ -83,6 +86,8 @@ const TEXTS = {
     noContext: 'Context: no figures yet (they come with a reply from Claude)',
     nothing: 'Nothing to show (turn a part on, e.g. /usage-pace pace on)',
     detail: 'Details',
+    expanded: 'Unfolded the details in every chat',
+    collapsed: 'Folded the details in every chat',
     historyTitle: 'Usage over time',
     ranges: { window: 'Reset to reset', '5h': '5 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' },
     barsLabel: (most: string, even: string, slot: string) => `most +${most}% / even +${even}% (per ${slot})`,
@@ -106,6 +111,7 @@ const TEXTS = {
       '/usage-pace line tiny     the line under the prompt, packed (line on: back to full)',
       '/usage-pace status        the current settings',
       '/usage-pace now           the usage now, as text in the chat (the phone shows it too)',
+      '/usage-pace expand|collapse  unfold or fold the details in every chat',
     ],
   },
 } as const
@@ -151,7 +157,7 @@ const scoped = atom({ plugin: 'usage-pace', key: 'scoped' } as const, [], { shap
 const ALL_ON: Parts = { pace: true, context: true, line: true, tiny: false, clock: true, model: true }
 const parts = atom({ plugin: 'usage-pace', key: 'parts' } as const, ALL_ON, { shape: 'parts-4' })
 // The pane's page and the history's range: this chat's own
-const detailOpen = atom({ plugin: 'usage-pace', key: 'detailOpen' } as const, false)
+const detailOpen = atom({ plugin: 'usage-pace', key: 'detailOpen' } as const, true)
 const range = atom({ plugin: 'usage-pace', key: 'range' } as const, '24h' as Range)
 // When this chat's own reading came with a response, epoch ms; 0 before the first
 const ownAt = atom({ plugin: 'usage-pace', key: 'ownAt' } as const, 0)
@@ -163,6 +169,7 @@ const STORE_LIMITS = 'lastLimits'
 const STORE_PARTS = 'parts'
 const STORE_SCOPED = 'lastScoped'
 const STORE_HISTORY = 'history'
+const STORE_DETAIL = 'detail'
 
 type StoreValue = Parameters<EngineInterface['store']['set']>[1]
 
@@ -568,6 +575,30 @@ export function pointOf(list: readonly Limit[], now: number): Point | null {
   return [Math.round(now / MINUTE), used(s), used(w), used(f), minutes(s?.resetsAt), minutes(w?.resetsAt), minutes(f?.resetsAt)]
 }
 
+// The history as last read or written by this chat: the details redraw every
+// minute, and the history (up to 0.7 MB) changes only every 5 minutes.
+let historyCache: { at: number; points: Point[] } | null = null
+
+async function history($: EngineInterface): Promise<Point[]> {
+  const now = await $.clock.now()
+  if (historyCache && now - historyCache.at < HISTORY_EVERY) return historyCache.points
+  const points = await history($)
+  historyCache = { at: now, points }
+  return points
+}
+
+// when this chat last took the folding every chat was told (module state: a reload takes it again)
+let detailTakenAt = -1
+
+/** The folding a `/usage-pace expand|collapse` set for every chat, taken once per change. */
+async function pullDetail($: EngineInterface): Promise<void> {
+  const v = (await storeGet($, STORE_DETAIL)) as { isOpen?: unknown; at?: unknown } | null | undefined
+  if (typeof v?.isOpen !== 'boolean' || typeof v.at !== 'number' || v.at <= detailTakenAt) return
+  detailTakenAt = v.at
+  const isOpen = v.isOpen
+  await update($, detailOpen, () => isOpen)
+}
+
 /** Adds a point every 5 minutes, shared by every chat: a chat that finds a recent one adds none. */
 async function recordHistory($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
@@ -577,6 +608,7 @@ async function recordHistory($: EngineInterface): Promise<void> {
   const point = pointOf(shown, now)
   if (!point) return
   const list = savedHistory(await storeGet($, STORE_HISTORY))
+  historyCache = { at: now, points: list }
   const last = list[list.length - 1]
   if (last && (point[0] - last[0]) * MINUTE < HISTORY_EVERY - MINUTE / 2) {
     lastRecordAt = last[0] * MINUTE
@@ -584,7 +616,9 @@ async function recordHistory($: EngineInterface): Promise<void> {
   }
   lastRecordAt = now
   list.push(point)
-  await storeSet($, STORE_HISTORY, list.slice(-HISTORY_MAX))
+  const kept = list.slice(-HISTORY_MAX)
+  historyCache = { at: now, points: kept }
+  await storeSet($, STORE_HISTORY, kept)
 }
 
 /**
@@ -937,13 +971,15 @@ export const register: Register = on => {
     await $.command.register({
       name: 'usage-pace',
       description: T.description,
-      argumentHint: '[pace|context|line|clock|model|all] [on|off|tiny] | status | now',
+      argumentHint: '[pace|context|line|clock|model|all] [on|off|tiny] | status | now | expand | collapse',
     })
     const saved = await storeGet($, STORE_PARTS)
     const restored = savedParts(saved)
     if (restored) await update($, parts, () => restored)
     await refresh($)
+    await pullDetail($)
     $.clock.every(MINUTE, async () => {
+      await pullDetail($)
       await refresh($)
       await recordHistory($)
       await update($, tick, n => n + 1)
@@ -965,6 +1001,13 @@ export const register: Register = on => {
       return { text: opened.isPlaced ? T.opened : T.notOpened(opened.reason) }
     }
     if (args === 'status') return { text: describe(current) }
+    if (args === 'expand' || args === 'collapse') {
+      const isOpen = args === 'expand'
+      await storeSet($, STORE_DETAIL, { isOpen, at: await $.clock.now() })
+      await pullDetail($)
+      await update($, detailOpen, () => isOpen)
+      return { text: isOpen ? T.expanded : T.collapsed }
+    }
     if (args === 'now') {
       await refresh($)
       return { text: nowText(await currentPaces($), await read($, context), await $.clock.now(), await read($, stale)) }

@@ -452,7 +452,8 @@ test('the details: unfolded under the meters, the graphs, and folded again', asy
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'detail' })
+    // the details start unfolded; the last round folded them
+    if (surface === 'desktop') await ui.press({ key: 'detail' })
     await ui.press({ key: 'range-24h' })
     expect((await ui.find({ type: 'Text', text: /使用率の推移/ }))?.text).toContain('24時間')
     expect((await ui.find({ type: 'Text', text: /件/ }))?.text).toContain('6 件')
@@ -478,4 +479,19 @@ test('the meters as text for the chat', () => {
   expect(text).toContain('あと 2h 0m')
   expect(text).toContain('**コンテキスト** 24%')
   expect(nowText([], { window: 0 }, NOW)).toContain('まだ読み取りが無い')
+})
+
+test('expand / collapse: the details in every chat', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const clock = mock.clock(on, { now: NOW })
+  chat(on, store)
+  on('session.authorize', () => ({ value: null }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const ran = await $.command.run({ command: 'usage-pace', args: 'collapse' } as never)
+  expect((ran as { text?: string }).text).toContain('折りたたんだ')
+  expect(store.get('detail')).toMatchObject({ isOpen: false })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'range-24h' })).toBe(undefined)
+  await ui.unmount()
 })

@@ -1,6 +1,6 @@
 {
   "name": "usage-pace",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Plan usage meters (5-hour, weekly and per-model weekly such as Fable) with elapsed time, the pace projection and a usage history graph",
   "author": { "name": "Sand" },
   "license": "MIT",

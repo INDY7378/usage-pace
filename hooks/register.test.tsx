@@ -2,7 +2,7 @@ import type { Point } from '../types'
 import { expect, mock, test } from 'claude-code/testing'
 import type { CommandRunInput, On } from 'claude-code'
 
-import { applyArgs, contextLevel, contextPercent, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, spanOf, sparkline, ticks, usedPerSlot, statusLine, tokens } from './register'
+import { applyArgs, contextLevel, contextPercent, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, axisLabels, spanOf, sparkline, ticks, usedPerSlot, statusLine, tokens } from './register'
 
 const HOUR = 3_600_000
 const NOW = Date.parse('2026-11-08T12:00:00Z')
@@ -405,12 +405,14 @@ test('reset to reset, the even pace, bars and hour lines', () => {
   expect(spanOf(points, series, '24h', NOW)).toEqual({ from: NOW - 24 * HOUR, to: NOW })
   // a reset counts what came after it; a small fall is rounding
   const after = [...points, [t0 - 15, 3, 41, null, t0 + 300, t0 + 3000], [t0 - 10, 2.5, 41, null, t0 + 300, t0 + 3000]] as never as Point[]
-  expect(usedPerSlot(after, 1, { from: NOW - HOUR, to: NOW }, 30 * MIN).reduce((a, b) => a + b, 0)).toBe(6 + 4 + 3)
+  expect(usedPerSlot(after, 1, { from: NOW - HOUR, to: NOW }, 10 * MIN).reduce((a, b) => a + b, 0)).toBe(6 + 4 + 3)
   expect(ticks({ from: NOW - 5 * HOUR + 1, to: NOW }).length).toBe(4)
   const svg = historySvg(points, series, 'window', NOW)
   // one straight dotted line: from the window's start (0%) to its reset (100%)
   expect(svg.match(/stroke-dasharray/g)?.length).toBe(1)
-  expect(svg).toContain('+10.0%/30分')
+  expect(svg).toContain('+6.0%/10分')
+  // 16:00 to 21:00 local (JST): the hours between, the ones too near an end left out
+  expect(axisLabels({ from: NOW - 5 * HOUR - 23 * MIN, to: NOW + 23 * MIN }, 30, 314).map(l => l.text)).toEqual(['15:37', '17', '18', '19', '20', '21:23'])
 })
 
 test('a saved reading: the old list, and with its time', () => {

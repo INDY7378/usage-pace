@@ -33,7 +33,7 @@ const TEXTS = {
     back: '戻る',
     historyTitle: '使用率の推移',
     ranges: { window: 'リセット間', '5h': '5時間', '24h': '24時間', '7d': '7日', '30d': '30日' },
-    buckets: { '30m': '30分', '1h': '1時間', '6h': '6時間', '1d': '1日' },
+    buckets: { '10m': '10分', '30m': '30分', '1h': '1時間', '6h': '6時間', '1d': '1日' },
     noHistory: 'まだ記録が無い(5分ごとに記録する。どれかのチャットが開いている間だけ)',
     historyNote: (n: number, since: string) => `${n} 件(${since} から、5分ごと)。線は使用率、点線は経過(開始からリセットまで等倍のペース)、棒は区間ごとに使った量(右上が最大の棒)、縦の薄い線は毎時か毎日、空白は記録の無い間`,
     usedLine: '使用率',
@@ -79,7 +79,7 @@ const TEXTS = {
     back: 'Back',
     historyTitle: 'Usage over time',
     ranges: { window: 'Reset to reset', '5h': '5 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' },
-    buckets: { '30m': '30 min', '1h': '1 hour', '6h': '6 hours', '1d': '1 day' },
+    buckets: { '10m': '10 min', '30m': '30 min', '1h': '1 hour', '6h': '6 hours', '1d': '1 day' },
     noHistory: 'Nothing recorded yet (a point every 5 minutes, while any chat is open)',
     historyNote: (n: number, since: string) => `${n} points (since ${since}, every 5 minutes). Line: used; dotted: elapsed (an even pace from the window's start to its reset); bars: used in each slot (the top right gives the tallest); faint lines: each hour or day; gaps: nothing recorded`,
     usedLine: 'used',
@@ -646,12 +646,12 @@ export function spanOf(points: readonly Point[], series: Series, r: Range, now: 
   return { from: reset - series.ms, to: reset }
 }
 
-type Bucket = '30m' | '1h' | '6h' | '1d'
-const BUCKET_MS: Record<Bucket, number> = { '30m': 30 * MINUTE, '1h': HOUR, '6h': 6 * HOUR, '1d': DAY }
-/** The slot a bar covers: about 10 to 30 bars over the span. */
+type Bucket = '10m' | '30m' | '1h' | '6h' | '1d'
+const BUCKET_MS: Record<Bucket, number> = { '10m': 10 * MINUTE, '30m': 30 * MINUTE, '1h': HOUR, '6h': 6 * HOUR, '1d': DAY }
+/** The slot a bar covers: about 24 to 30 bars over the span. */
 function bucketOf(span: Span): Bucket {
   const length = span.to - span.from
-  if (length <= 6 * HOUR) return '30m'
+  if (length <= 6 * HOUR) return '10m'
   if (length <= 2 * DAY) return '1h'
   if (length <= 8 * DAY) return '6h'
   return '1d'
@@ -700,6 +700,33 @@ function timeLabel(ms: number, span: Span): string {
   return span.to - span.from <= 2 * DAY ? `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}` : `${d.getMonth() + 1}/${d.getDate()}`
 }
 
+/** A label's width at font size 10, roughly. */
+const labelWidth = (text: string) => text.length * 6
+
+/**
+ * The time labels under a graph: the full time at both ends, and under each
+ * hour or day line its hour or day alone, where it does not touch another.
+ */
+export function axisLabels(span: Span, left: number, right: number): { x: number; text: string; anchor: 'start' | 'middle' | 'end' }[] {
+  const first = timeLabel(span.from, span)
+  const last = timeLabel(span.to, span)
+  const isDaily = span.to - span.from > 2 * DAY
+  const out: { x: number; text: string; anchor: 'start' | 'middle' | 'end' }[] = [{ x: left, text: first, anchor: 'start' }]
+  let edge = left + labelWidth(first)
+  const stop = right - labelWidth(last)
+  for (const t of ticks(span)) {
+    const d = new Date(t)
+    const text = String(isDaily ? d.getDate() : d.getHours())
+    const x = left + ((t - span.from) / (span.to - span.from)) * (right - left)
+    const half = labelWidth(text) / 2
+    if (x - half < edge + 4 || x + half > stop - 4) continue
+    out.push({ x, text, anchor: 'middle' })
+    edge = x + half
+  }
+  out.push({ x: right, text: last, anchor: 'end' })
+  return out
+}
+
 /** The windows the points saw, by their reset times (ms), a few minutes' drift merged. */
 function resetsOf(points: readonly Point[], reset: 4 | 5): number[] {
   const all = [...new Set(points.map(p => p[reset]).filter((v): v is number => v !== null))].sort((a, b) => a - b)
@@ -736,9 +763,10 @@ export function historySvg(points: readonly Point[], series: Series, r: Range, n
     `<text x="${left - 4}" y="${y(100) + 4}" text-anchor="end">100</text>`,
     `<text x="${left - 4}" y="${y(50) + 4}" text-anchor="end">50</text>`,
     `<text x="${left - 4}" y="${y(0) + 4}" text-anchor="end">0</text>`,
-    `<text x="${left}" y="${height - 4}">${timeLabel(span.from, span)}</text>`,
-    `<text x="${right}" y="${height - 4}" text-anchor="end">${timeLabel(span.to, span)}</text>`,
   )
+  for (const label of axisLabels(span, left, right)) {
+    out.push(`<text x="${label.x.toFixed(1)}" y="${height - 4}" text-anchor="${label.anchor}">${label.text}</text>`)
+  }
   // bars: their own scale, the tallest at 40% of the plot, its figure in the corner
   const bucket = bucketOf(span)
   const slot = BUCKET_MS[bucket]

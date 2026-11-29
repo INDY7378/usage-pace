@@ -10,6 +10,8 @@ export type Lang = 'ja' | 'en'
 const TEXTS = {
   ja: {
     title: '使用量のペース',
+    openedAll: '全チャットでパネルを開いた(新しいチャットも開く)',
+    closedAll: '全チャットでパネルを閉じた(新しいチャットも閉じたまま)',
     fiveHour: '5時間',
     week: '週間',
     atLimit: '上限に到達',
@@ -58,11 +60,14 @@ const TEXTS = {
       '/usage-pace line tiny     入力欄の下の1行を詰めて出す(line on で元に戻る)',
       '/usage-pace status        今の設定',
       '/usage-pace now           今の使用量を文字でチャットに出す(スマホでも見える)',
+      '/usage-pace open|close    全チャットでパネルを開く / 閉じる(新しいチャットも従う)',
       '/usage-pace expand|collapse  全チャットの詳細を展開 / 折りたたみ',
     ],
   },
   en: {
     title: 'Usage pace',
+    openedAll: 'Opened the pane in every chat (new chats open it too)',
+    closedAll: 'Closed the pane in every chat (new chats keep it closed)',
     fiveHour: '5-hour',
     week: 'Weekly',
     atLimit: 'Limit reached',
@@ -111,6 +116,7 @@ const TEXTS = {
       '/usage-pace line tiny     the line under the prompt, packed (line on: back to full)',
       '/usage-pace status        the current settings',
       '/usage-pace now           the usage now, as text in the chat (the phone shows it too)',
+      '/usage-pace open|close    open or close the pane in every chat (new chats follow)',
       '/usage-pace expand|collapse  unfold or fold the details in every chat',
     ],
   },
@@ -965,13 +971,47 @@ async function detailSection($: EngineInterface, e: Parameters<EngineInterface['
   )
 }
 
+// --- the pane in every chat: `/usage-pace open|close` sets it for every chat, new ones too ---
+const STORE_PANE = 'pane'
+// when this chat last took the setting (module state: a reload takes it again)
+let paneTakenAt = -1
+
+/** The pane setting every chat was told, if any. */
+async function savedPane($: EngineInterface): Promise<{ isOpen: boolean; at: number } | null> {
+  let v: unknown
+  try {
+    v = await $.store.get(STORE_PANE)
+  } catch {}
+  const p = v as { isOpen?: unknown; at?: unknown } | null | undefined
+  return typeof p?.isOpen === 'boolean' && typeof p.at === 'number' ? { isOpen: p.isOpen, at: p.at } : null
+}
+
+/** Opens or closes this chat's pane when the setting for every chat changed since this chat last looked. */
+async function followPane($: EngineInterface): Promise<void> {
+  const p = await savedPane($)
+  if (!p || p.at <= paneTakenAt) return
+  paneTakenAt = p.at
+  const isOpen = (await $.ui.panes()).some(pane => pane.id === PANE)
+  if (p.isOpen && !isOpen) await $.ui.open({ id: PANE, title: T.title })
+  if (!p.isOpen && isOpen) await $.ui.close({ id: PANE })
+}
+
+async function setPaneEverywhere($: EngineInterface, isOpen: boolean): Promise<string> {
+  try {
+    await $.store.set(STORE_PANE, { isOpen, at: await $.clock.now() })
+  } catch {}
+  paneTakenAt = -1
+  await followPane($)
+  return isOpen ? T.openedAll : T.closedAll
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     setLanguage(await detectLanguage($))
     await $.command.register({
       name: 'usage-pace',
       description: T.description,
-      argumentHint: '[pace|context|line|clock|model|all] [on|off|tiny] | status | now | expand | collapse',
+      argumentHint: '[pace|context|line|clock|model|all] [on|off|tiny] | status | now | open | close | expand | collapse',
     })
     const saved = await storeGet($, STORE_PARTS)
     const restored = savedParts(saved)
@@ -980,12 +1020,15 @@ export const register: Register = on => {
     await pullDetail($)
     $.clock.every(MINUTE, async () => {
       await pullDetail($)
+      await followPane($)
       await refresh($)
       await recordHistory($)
       await update($, tick, n => n + 1)
     })
     const shown = await read($, parts)
-    if (shown.pace || shown.context) void $.ui.open({ id: PANE, title: T.title })
+    const pane = await savedPane($)
+    if (pane) paneTakenAt = pane.at
+    if (pane ? pane.isOpen : shown.pace || shown.context) void $.ui.open({ id: PANE, title: T.title })
     return next(e)
   })
 
@@ -1001,6 +1044,7 @@ export const register: Register = on => {
       return { text: opened.isPlaced ? T.opened : T.notOpened(opened.reason) }
     }
     if (args === 'status') return { text: describe(current) }
+    if (args === 'open' || args === 'close') return { text: await setPaneEverywhere($, args === 'open') }
     if (args === 'expand' || args === 'collapse') {
       const isOpen = args === 'expand'
       await storeSet($, STORE_DETAIL, { isOpen, at: await $.clock.now() })

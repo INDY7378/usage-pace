@@ -57,6 +57,7 @@ Japanese and English. The mod follows Claude Code's `language` setting, or the s
   - `line` also takes `tiny` (the packed line)
   - e.g. `/usage-pace line off`, `/usage-pace all on`
 - `/usage-pace status`: the current settings
+- `/usage-pace open` / `/usage-pace close`: open or close the pane in every open chat; new chats follow it
 - `/usage-pace now`: the usage now (each window's used share, elapsed share, projection and time to reset, and the context) as text in the chat. It reads on screens that show no pane, such as the phone on Remote Control
 
 The settings are shared by every chat and apply to the next chat you open. With both `pace` and `context` off, the pane does not open.

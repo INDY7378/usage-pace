@@ -55,6 +55,7 @@ Claude Code のプランの使用量(5時間・週間、Max の Fable のみの�
   - `line` には `tiny` も使える(詰めた1行)
   - 例:`/usage-pace line off`、`/usage-pace all on`
 - `/usage-pace status`:今の設定
+- `/usage-pace open` / `/usage-pace close`:開いている全チャットでパネルを開く / 閉じる。新しいチャットもそれに従う
 - `/usage-pace now`:今の使用量(各窓の使用率、経過、見込み、リセットまでの時間、コンテキスト)を文字でチャットに出す。パネルの見えない画面(Remote Control のスマホなど)でも読める
 
 設定は全チャット共通で、次に開くチャットにも効く。`pace` と `context` を両方 off にするとパネルは開かない。

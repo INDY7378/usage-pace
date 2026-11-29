@@ -68,7 +68,7 @@ Claude Code のプランの使用量(5時間・週間、Max の Fable のみの�
 デスクトップアプリでは、入力欄の横の + → Plugins → Add marketplace に `sand-jp/usage-pace` → Add plugin。
 
 ## ライセンス
-0BSD。自由に参照、改変、改善、再配布してよい。著作権表示を残す必要も無い。
+MIT。自由に使い、改変し、再配布してよい。再配布する時は、著作権表示とライセンスの文を残す。
 
 ## AI の利用について
 この mod は、AI(Claude Code)を使って作られた。コードと文書の大半は AI が書き、作者が確認し調整した。

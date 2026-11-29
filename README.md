@@ -70,7 +70,7 @@ In Claude Code in a terminal:
 In the desktop app: + beside the prompt → Plugins → Add marketplace, enter `sand-jp/usage-pace` → Add plugin.
 
 ## License
-0BSD. You are free to use, read, modify, improve and redistribute this, with no need to keep any notice.
+MIT. You are free to use, modify and redistribute this; keep the copyright notice and the license text when you redistribute it.
 
 ## Use of AI
 This mod was made with AI (Claude Code). Most of the code and text was written by the AI, then reviewed and adjusted by the author.

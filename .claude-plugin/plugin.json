@@ -3,6 +3,6 @@
   "version": "0.6.0",
   "description": "Plan usage meters (5-hour, weekly and per-model weekly such as Fable) with elapsed time, the pace projection and a usage history graph",
   "author": { "name": "Sand" },
-  "license": "0BSD",
+  "license": "MIT",
   "types": "./types/index.d.ts"
 }

@@ -440,7 +440,7 @@ test('every chat shows the newest reading: a newer one another chat saved wins',
   await ui.unmount()
 })
 
-test('the details page: its button, the graphs, and back', async ($, on) => {
+test('the details: unfolded under the meters, the graphs, and folded again', async ($, on) => {
   const store = new Map<string, unknown>()
   const clock = mock.clock(on, { now: NOW })
   chat(on, store)
@@ -460,7 +460,9 @@ test('the details page: its button, the graphs, and back', async ($, on) => {
     expect((await ui.find({ type: 'Text', text: /使用率の推移/ }))?.text).toContain('5時間')
     await ui.press({ key: 'range-window' })
     expect((await ui.find({ type: 'Text', text: /使用率の推移/ }))?.text).toContain('リセット間')
-    await ui.press({ key: 'back' })
+    // the meters stay above the unfolded details; the same button folds them
+    expect((await ui.find({ type: 'Text', text: /リセットまで/ }))?.text).toContain('リセットまで')
+    await ui.press({ key: 'detail' })
     expect(await ui.find({ type: 'Text', text: /使用率の推移/ })).toBe(undefined)
     await ui.unmount()
   }

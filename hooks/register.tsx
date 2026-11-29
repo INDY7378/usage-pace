@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Context, Limit, Parts, Point, Range, Scoped, View } from '../types'
+import type { Context, Limit, Parts, Point, Range, Scoped } from '../types'
 
 const PANE = 'usage-pace'
 
@@ -33,7 +33,6 @@ const TEXTS = {
     noContext: 'コンテキスト: まだ値が無い(Claude の返答が来ると出る)',
     nothing: '表示するものが無い(/usage-pace pace on などで出す)',
     detail: '詳細',
-    back: '戻る',
     historyTitle: '使用率の推移',
     ranges: { window: 'リセット間', '5h': '5時間', '24h': '24時間', '7d': '7日', '30d': '30日' },
     barsLabel: (most: string, even: string, slot: string) => `最大 +${most}% / 等速 +${even}%(${slot}ごと)`,
@@ -84,7 +83,6 @@ const TEXTS = {
     noContext: 'Context: no figures yet (they come with a reply from Claude)',
     nothing: 'Nothing to show (turn a part on, e.g. /usage-pace pace on)',
     detail: 'Details',
-    back: 'Back',
     historyTitle: 'Usage over time',
     ranges: { window: 'Reset to reset', '5h': '5 hours', '24h': '24 hours', '7d': '7 days', '30d': '30 days' },
     barsLabel: (most: string, even: string, slot: string) => `most +${most}% / even +${even}% (per ${slot})`,
@@ -153,7 +151,7 @@ const scoped = atom({ plugin: 'usage-pace', key: 'scoped' } as const, [], { shap
 const ALL_ON: Parts = { pace: true, context: true, line: true, tiny: false, clock: true, model: true }
 const parts = atom({ plugin: 'usage-pace', key: 'parts' } as const, ALL_ON, { shape: 'parts-4' })
 // The pane's page and the history's range: this chat's own
-const view = atom({ plugin: 'usage-pace', key: 'view' } as const, 'main' as View)
+const detailOpen = atom({ plugin: 'usage-pace', key: 'detailOpen' } as const, false)
 const range = atom({ plugin: 'usage-pace', key: 'range' } as const, '24h' as Range)
 // When this chat's own reading came with a response, epoch ms; 0 before the first
 const ownAt = atom({ plugin: 'usage-pace', key: 'ownAt' } as const, 0)
@@ -872,8 +870,8 @@ function dateLabel(ms: number): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-/** The details page: the history of each window over the chosen range, and a way back. */
-async function detailPage($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], isGraphic: boolean, svgWidth: number, columns: number) {
+/** The details, unfolded under the meters: the history of each window over the chosen range. */
+async function detailSection($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], isGraphic: boolean, svgWidth: number, columns: number) {
   const table = $.ui.resolve(e)
   const { Box, Text, Button } = table
   const Svg = 'Svg' in table ? table.Svg : undefined
@@ -883,7 +881,6 @@ async function detailPage($: EngineInterface, e: Parameters<EngineInterface['ui'
   const shown = await read($, parts)
   const head = (
     <Box flexDirection="row" gap={1}>
-      <Button key="back" label={T.back} onPress={() => update($, view, () => 'main')} />
       {RANGE_KEYS.map(k => (
         <Button key={`range-${k}`} label={T.ranges[k]} variant={k === r ? 'primary' : undefined} onPress={() => update($, range, () => k)} />
       ))}
@@ -1008,12 +1005,13 @@ export const register: Register = on => {
     const isGraphic = e.surface !== 'terminal' && Svg !== undefined
     // fixed pixels, so the drawing is not scaled to the pane (about 7 px a column)
     const svgWidth = Math.round(clamp(e.props.bodyColumns * 7, 240, 720))
-    const toDetail = <Button key="detail" label={T.detail} onPress={() => update($, view, () => 'detail')} />
-    if ((await read($, view)) === 'detail') {
-      return detailPage($, e, isGraphic, svgWidth, e.props.bodyColumns)
-    }
+    const isDetailOpen = await read($, detailOpen)
+    const toDetail = (
+      <Button key="detail" plain onPress={() => update($, detailOpen, open => !open)}>
+        {isDetailOpen ? '▼' : '▶'} {T.detail}
+      </Button>
+    )
     const sections = []
-    let hasButtons = false
 
     if (shown.pace) {
       const paces = await currentPaces($)
@@ -1049,7 +1047,6 @@ export const register: Register = on => {
         sections.push(<Text dimColor>{T.noContext}</Text>)
       } else {
         const level = contextLevel(percent)
-        hasButtons = true
         sections.push(
           <Box flexDirection="column" marginTop="sm">
             <Text>
@@ -1063,14 +1060,14 @@ export const register: Register = on => {
             )}
             <Box marginTop="sm" flexDirection="row" gap={1}>
               <Button key="compact" label="compact" onPress={() => compactNow($)} />
-              {toDetail}
             </Box>
           </Box>,
         )
       }
     }
 
-    if (!hasButtons) sections.push(<Box>{toDetail}</Box>)
+    sections.push(<Box>{toDetail}</Box>)
+    if (isDetailOpen) sections.push(await detailSection($, e, isGraphic, svgWidth, e.props.bodyColumns))
     if (sections.length === 1 && !shown.pace && !shown.context) {
       return (
         <Box flexDirection="column" gap={1}>

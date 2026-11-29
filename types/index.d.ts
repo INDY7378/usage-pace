@@ -17,7 +17,6 @@ export type Parts = { pace: boolean; context: boolean; line: boolean; tiny: bool
 export type Point = [number, number | null, number | null, number | null, number | null, number | null, number | null]
 
 /** The pane's page: the meters, or the details (the history graphs). */
-export type View = 'main' | 'detail'
 
 /** How far back the history graphs reach. */
 /** The details page's span: from the last reset to the next ('window'), or back from now. */
@@ -34,7 +33,8 @@ declare module 'claude-code' {
       context: Shaped<Context>
       parts: Shaped<Parts>
       tick: number
-      view: View
+      /** Whether the details are unfolded under the meters. */
+      detailOpen: boolean
       range: Range
       /** When this chat's own reading came with a response, epoch ms; 0 before the first. */
       ownAt: number

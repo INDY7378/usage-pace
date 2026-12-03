@@ -1,5 +1,5 @@
 {
   "name": "usage-pace",
-  "owner": { "name": "INDY7378" },
+  "owner": { "name": "Sand" },
   "plugins": [{ "name": "usage-pace", "source": "./" }]
 }

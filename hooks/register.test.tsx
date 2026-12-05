@@ -2,7 +2,7 @@ import type { Point } from '../types'
 import { expect, mock, test } from 'claude-code/testing'
 import type { CommandRunInput, On } from 'claude-code'
 
-import { applyArgs, contextLevel, contextPercent, contextSize, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, axisLabels, nowText, paceBar, spanOf, sparkline, ticks, usedPerSlot, statusLine, tokens, withCompactWindow } from './register'
+import { applyArgs, contextLevel, contextPercent, contextSize, duration, metersAcross, splitColumns, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, axisLabels, nowText, paceBar, spanOf, sparkline, ticks, usedPerSlot, statusLine, tokens, withCompactWindow } from './register'
 
 const HOUR = 3_600_000
 const NOW = Date.parse('2026-11-08T12:00:00Z')
@@ -214,6 +214,67 @@ test('the context meter follows an autoCompactWindow below the model window', as
     compactWindow: 400_000,
   })
   expect(withCompactWindow(next, { window: 0 })).toEqual({ tokens: 300_000, window: 1_000_000, percent: 30 })
+})
+
+test('how the columns of a wide pane are shared', () => {
+  expect(splitColumns(89)).toBe(null)
+  expect(splitColumns(90)).toEqual({ bars: 44, graphs: 44 })
+  expect(splitColumns(120)).toEqual({ bars: 48, graphs: 70 })
+  expect(splitColumns(300)).toEqual({ bars: 64, graphs: 234 })
+})
+
+test('how many meters go across', () => {
+  // a pane beside the chat: stacked
+  expect(metersAcross(40, 3)).toBe(1)
+  expect(metersAcross(89, 3)).toBe(1)
+  // a pane under the chat: as many as fit, never more than there are
+  expect(metersAcross(90, 3)).toBe(2)
+  expect(metersAcross(160, 3)).toBe(3)
+  expect(metersAcross(400, 3)).toBe(3)
+  expect(metersAcross(400, 0)).toBe(1)
+})
+
+test('a wide pane: bars beside the graphs, or side by side when folded; a narrow one stacks them', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'usage-pace' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('settings.read', () => ({ value: { language: 'japanese' } }))
+  const clock = mock.clock(on, { now: NOW })
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.status', () => ({ value: undefined }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: NOW,
+      context: { tokens: 50_000, window: 200_000, percent: 25 },
+      rateLimits: [{ kind: 'five_hour', percentUsed: 12, resetsAt: at(2 * HOUR) }],
+    },
+  }) as never)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+
+  const wide = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns: 120 } })
+  const widths = async () => (await wide.findAll({ type: 'Box' })).map(b => b.props.width).filter(w => w !== undefined)
+  // the details unfolded: the bars on the left (40% of 120), the graphs on the right (120 - 48 - 2)
+  expect(await widths()).toEqual([48, 70])
+  const svgs = (await wide.findAll({ type: 'Svg' })).map(s => s.props.width)
+  expect(svgs.slice(0, 2)).toEqual([336, 336])
+  expect(svgs.slice(2).every(w => w === 490)).toBe(true)
+  expect((await wide.find({ type: 'Text', text: /5時間/ }))?.text).toContain('12%')
+  expect((await wide.find({ type: 'Text', text: /コンテキスト/ }))?.text).toContain('25% 使用')
+
+  // folded: the bars side by side, two cells of (120 - 2) / 2 columns, each drawing as wide as its cell
+  await wide.press({ key: 'detail' })
+  expect((await wide.findAll({ type: 'Box' })).filter(b => b.props.flexWrap === 'wrap')).toHaveLength(1)
+  expect(await widths()).toEqual([59, 59])
+  expect((await wide.findAll({ type: 'Svg' })).map(s => s.props.width)).toEqual([413, 413])
+  await wide.unmount()
+
+  const narrow = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns: 40 } })
+  expect((await narrow.findAll({ type: 'Box' })).filter(b => b.props.flexWrap === 'wrap')).toHaveLength(0)
+  expect((await narrow.find({ type: 'Text', text: /コンテキスト/ }))?.text).toContain('25% 使用')
+  await narrow.unmount()
 })
 
 test('the language follows Claude Code, else the system locale', async () => {

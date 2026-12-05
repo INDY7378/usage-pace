@@ -273,6 +273,30 @@ const pct = (v: number) => `${v.toFixed(1)}%`
 // The windows report whole percents in practice: no decimals for the used share.
 const usedPct = (v: number) => `${Math.round(v)}%`
 
+// a meter's least columns side by side: its heading and the reset time fit on a line
+const METER_COLUMNS = 44
+const METER_GAP = 2
+
+/** How many meters go across a pane `columns` wide: as many as fit, at least one, at most `count`. */
+export function metersAcross(columns: number, count: number): number {
+  return clamp(Math.floor((columns + METER_GAP) / (METER_COLUMNS + METER_GAP)), 1, Math.max(1, count))
+}
+
+/**
+ * The bars' and the graphs' columns side by side in a pane `columns` wide: the bars 40% (44 to 64
+ * columns), the graphs the rest; null where the graphs would get under 44 (stacked instead).
+ */
+export function splitColumns(columns: number): { bars: number; graphs: number } | null {
+  const bars = clamp(Math.floor(columns * 0.4), METER_COLUMNS, 64)
+  const graphs = columns - bars - METER_GAP
+  return graphs >= METER_COLUMNS ? { bars, graphs } : null
+}
+
+/** Fixed pixels, so the drawing is not scaled to the pane (about 7 px a column). */
+function svgWidthOf(columns: number): number {
+  return Math.round(clamp(columns * 7, 240, 720))
+}
+
 /** The window the fill is measured against: the compaction window when it is set below the model's. */
 export function contextSize(c: Context): number {
   return c.compactWindow !== undefined && c.compactWindow > 0 && c.compactWindow < c.window ? c.compactWindow : c.window
@@ -1118,8 +1142,7 @@ export const register: Register = on => {
     await read($, tick)
     const shown = await read($, parts)
     const isGraphic = e.surface !== 'terminal' && Svg !== undefined
-    // fixed pixels, so the drawing is not scaled to the pane (about 7 px a column)
-    const svgWidth = Math.round(clamp(e.props.bodyColumns * 7, 240, 720))
+    const svgWidth = svgWidthOf(e.props.bodyColumns)
     const isDetailOpen = await read($, detailOpen)
     const toDetail = (
       <Button key="detail" plain onPress={() => update($, detailOpen, open => !open)}>
@@ -1127,22 +1150,31 @@ export const register: Register = on => {
       </Button>
     )
     const sections = []
+    // A wide pane (one docked under the chat): the bars on the left and the graphs on the right while the
+    // details are unfolded, else the bars side by side; a narrow one stacks everything.
+    const meters = []
+    const paces = shown.pace ? await currentPaces($) : []
+    const meterCount = (shown.pace ? Math.max(1, paces.length) : 0) + (shown.context ? 1 : 0)
+    const columns = e.props.bodyColumns
+    const split = meterCount > 0 && isDetailOpen ? splitColumns(columns) : null
+    const across = split === null ? metersAcross(columns, meterCount) : 1
+    const cellColumns = split !== null ? split.bars : across > 1 ? Math.floor((columns - METER_GAP * (across - 1)) / across) : columns
+    const meterWidth = svgWidthOf(cellColumns)
 
     if (shown.pace) {
-      const paces = await currentPaces($)
       const isStale = await read($, stale)
       if (paces.length === 0) {
-        sections.push(<Text dimColor>{T.noUsage}</Text>)
+        meters.push(<Text dimColor>{T.noUsage}</Text>)
       } else {
         for (const p of paces) {
-          sections.push(
+          meters.push(
             <Box flexDirection="column">
               <Text>
                 <Text bold>{p.label}{shown.clock ? T.resetClock(resetClock(p)) : ''} {usedPct(p.used)}</Text>
                 <Text dimColor>  {T.untilReset} {duration(p.remainingMs)}{isStale ? `  (${T.staleValue})` : ''}</Text>
               </Text>
               {isGraphic && Svg ? (
-                <Svg source={meterSvg(p, svgWidth)} width={svgWidth} height={58} alt={`${p.label} ${T.used} ${usedPct(p.used)}, ${T.elapsedShort} ${pct(p.elapsed)}`} />
+                <Svg source={meterSvg(p, meterWidth)} width={meterWidth} height={58} alt={`${p.label} ${T.used} ${usedPct(p.used)}, ${T.elapsedShort} ${pct(p.elapsed)}`} />
               ) : (
                 <Text>
                   {textBar(p.used)} <Text dimColor>{T.elapsedShort} {pct(p.elapsed)} / {T.projectedShort} {p.projected === null ? '-' : pct(p.projected)}</Text>
@@ -1159,17 +1191,17 @@ export const register: Register = on => {
       const c = await read($, context)
       const percent = contextPercent(c)
       if (percent === null || c.tokens === undefined) {
-        sections.push(<Text dimColor>{T.noContext}</Text>)
+        meters.push(<Text dimColor>{T.noContext}</Text>)
       } else {
         const level = contextLevel(percent)
-        sections.push(
-          <Box flexDirection="column" marginTop="sm">
+        meters.push(
+          <Box flexDirection="column" marginTop={across > 1 ? undefined : 'sm'}>
             <Text>
               <Text bold color={level.text}>{T.context} {percent}% {T.used}</Text>
               <Text dimColor>  {tokens(c.tokens)} / {tokens(contextSize(c), true)}</Text>
             </Text>
             {isGraphic && Svg ? (
-              <Svg source={contextSvg(percent, svgWidth)} width={svgWidth} height={14} alt={`${T.context} ${percent}% ${T.used}`} />
+              <Svg source={contextSvg(percent, meterWidth)} width={meterWidth} height={14} alt={`${T.context} ${percent}% ${T.used}`} />
             ) : (
               <Text color={level.text}>{textBar(percent)}</Text>
             )}
@@ -1181,8 +1213,35 @@ export const register: Register = on => {
       }
     }
 
+    if (across > 1) {
+      sections.push(
+        <Box flexDirection="row" flexWrap="wrap" columnGap={METER_GAP} rowGap={1}>
+          {meters.map(m => (
+            <Box flexDirection="column" width={cellColumns}>
+              {m}
+            </Box>
+          ))}
+        </Box>,
+      )
+    } else {
+      sections.push(...meters)
+    }
+    if (split !== null) {
+      const graphs = await detailSection($, e, isGraphic, svgWidthOf(split.graphs), split.graphs)
+      return (
+        <Box flexDirection="row" columnGap={METER_GAP}>
+          <Box flexDirection="column" gap={1} width={split.bars} flexShrink={0}>
+            {sections}
+            <Box>{toDetail}</Box>
+          </Box>
+          <Box flexDirection="column" width={split.graphs}>
+            {graphs}
+          </Box>
+        </Box>
+      )
+    }
     sections.push(<Box>{toDetail}</Box>)
-    if (isDetailOpen) sections.push(await detailSection($, e, isGraphic, svgWidth, e.props.bodyColumns))
+    if (isDetailOpen) sections.push(await detailSection($, e, isGraphic, svgWidth, columns))
     if (sections.length === 1 && !shown.pace && !shown.context) {
       return (
         <Box flexDirection="column" gap={1}>

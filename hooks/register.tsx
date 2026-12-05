@@ -273,11 +273,18 @@ const pct = (v: number) => `${v.toFixed(1)}%`
 // The windows report whole percents in practice: no decimals for the used share.
 const usedPct = (v: number) => `${Math.round(v)}%`
 
+/** The window the fill is measured against: the compaction window when it is set below the model's. */
+export function contextSize(c: Context): number {
+  return c.compactWindow !== undefined && c.compactWindow > 0 && c.compactWindow < c.window ? c.compactWindow : c.window
+}
+
 /** The context fill as a whole percent; null before the first response of the chat. */
 export function contextPercent(c: Context): number | null {
-  if (c.percent !== undefined) return Math.round(c.percent)
-  if (c.tokens === undefined || c.window <= 0) return null
-  return Math.round((c.tokens / c.window) * 100)
+  const size = contextSize(c)
+  // the engine's percent is over the model's window: over a smaller compaction window, count again
+  if (size === c.window && c.percent !== undefined) return Math.round(c.percent)
+  if (c.tokens === undefined || size <= 0) return null
+  return clamp(Math.round((c.tokens / size) * 100), 0, 100)
 }
 
 /** 512, 84.2k, 1.2M; `trim` drops a ".0" (200k, 1M). */
@@ -340,7 +347,7 @@ export function nowText(paces: Pace[], c: Context, at: number, isStale = false):
   }
   const percent = contextPercent(c)
   if (percent !== null && c.tokens !== undefined) {
-    lines.push(`**${T.context}** ${percent}% \`${paceBar(percent, null)}\` ${tokens(c.tokens)} / ${tokens(c.window, true)}`)
+    lines.push(`**${T.context}** ${percent}% \`${paceBar(percent, null)}\` ${tokens(c.tokens)} / ${tokens(contextSize(c), true)}`)
   }
   return lines.join('\n').trim()
 }
@@ -546,12 +553,33 @@ async function refresh($: EngineInterface): Promise<void> {
   } else {
     await showNewest($, usage.rateLimits, at)
   }
-  await update($, context, () => ({ ...usage.context }))
+  await update($, context, prev => withCompactWindow(usage.context, prev))
   await drawStatus($)
   // not waited for: a slow endpoint must not hold the hook (the pane redraws on the write)
   void refreshScoped($)
     .then(() => drawStatus($))
     .catch(() => {})
+  void refreshCompactWindow($)
+    .then(() => drawStatus($))
+    .catch(() => {})
+}
+
+/** A new reading of the window, keeping the compaction window read before (it changes with the model or settings only). */
+export function withCompactWindow(next: Context, prev: Context): Context {
+  const { breakdown: _, ...figures } = next as Context & { breakdown?: unknown }
+  return prev.compactWindow !== undefined ? { ...figures, compactWindow: prev.compactWindow } : { ...figures }
+}
+
+/**
+ * The window /context measures against: the model's, or an `autoCompactWindow` set below it (by model in
+ * the settings, by the environment or by the account). Only the breakdown carries it; `summary` estimates
+ * on this machine and sends no request.
+ */
+async function refreshCompactWindow($: EngineInterface): Promise<void> {
+  const usage = await $.session.usage({ breakdown: 'summary' })
+  const size = usage.context.breakdown?.rawMaxTokens
+  if (size === undefined || !(size > 0)) return
+  await update($, context, c => ({ ...c, compactWindow: size }))
 }
 
 const HISTORY_EVERY = 5 * MINUTE
@@ -1068,7 +1096,7 @@ export const register: Register = on => {
 
   on('session.measure', async ($, e, next) => {
     if (e.rateLimits.length > 0) await takeLimits($, e.rateLimits, await $.clock.now())
-    await update($, context, () => ({ ...e.context }))
+    await update($, context, prev => withCompactWindow(e.context, prev))
     await drawStatus($)
     return next(e)
   })
@@ -1138,7 +1166,7 @@ export const register: Register = on => {
           <Box flexDirection="column" marginTop="sm">
             <Text>
               <Text bold color={level.text}>{T.context} {percent}% {T.used}</Text>
-              <Text dimColor>  {tokens(c.tokens)} / {tokens(c.window, true)}</Text>
+              <Text dimColor>  {tokens(c.tokens)} / {tokens(contextSize(c), true)}</Text>
             </Text>
             {isGraphic && Svg ? (
               <Svg source={contextSvg(percent, svgWidth)} width={svgWidth} height={14} alt={`${T.context} ${percent}% ${T.used}`} />

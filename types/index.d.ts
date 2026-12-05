@@ -4,8 +4,12 @@ export type Limit = { kind: string; percentUsed: number; resetsAt?: string; mode
 /** The per-model weekly windows the usage endpoint last answered, and when it was asked (epoch ms). */
 export type Scoped = { at: number; limits: Limit[] }
 
-/** The live context window: `tokens` absent before the first response of the chat. */
-export type Context = { tokens?: number; window: number; percent?: number }
+/**
+ * The live context window: `tokens` absent before the first response of the chat; `percent` over the
+ * model's `window`. `compactWindow`: the window /context measures against (an `autoCompactWindow` set
+ * below the model's), absent before it is read.
+ */
+export type Context = { tokens?: number; window: number; percent?: number; compactWindow?: number }
 
 /** Which parts are shown: the usage meters, the context meter, the status line; `tiny` packs the status line; `clock` adds the reset time to the meter headings; `model` adds the per-model weekly windows (Fable). */
 export type Parts = { pace: boolean; context: boolean; line: boolean; tiny: boolean; clock: boolean; model: boolean }

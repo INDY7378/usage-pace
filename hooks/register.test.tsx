@@ -2,7 +2,7 @@ import type { Point } from '../types'
 import { expect, mock, test } from 'claude-code/testing'
 import type { CommandRunInput, On } from 'claude-code'
 
-import { applyArgs, contextLevel, contextPercent, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, axisLabels, nowText, paceBar, spanOf, sparkline, ticks, usedPerSlot, statusLine, tokens } from './register'
+import { applyArgs, contextLevel, contextPercent, contextSize, duration, historySvg, meterSvg, modelTag, pace, pickLanguage, pointOf, resetClock, runs, savedHistory, savedReading, scopedLimits, setLanguage, axisLabels, nowText, paceBar, spanOf, sparkline, ticks, usedPerSlot, statusLine, tokens, withCompactWindow } from './register'
 
 const HOUR = 3_600_000
 const NOW = Date.parse('2026-11-08T12:00:00Z')
@@ -59,6 +59,12 @@ test('context figures and colours', async () => {
   expect(contextPercent({ window: 200_000 })).toBe(null)
   expect(contextPercent({ tokens: 84_200, window: 200_000 })).toBe(42)
   expect(contextPercent({ tokens: 1, window: 200_000, percent: 41.6 })).toBe(42)
+  // an autoCompactWindow below the model's: the fill is over it, as /context counts
+  expect(contextPercent({ tokens: 200_000, window: 1_000_000, percent: 20, compactWindow: 400_000 })).toBe(50)
+  expect(contextSize({ window: 1_000_000, compactWindow: 400_000 })).toBe(400_000)
+  // one not below the model's changes nothing
+  expect(contextPercent({ tokens: 200_000, window: 1_000_000, percent: 20, compactWindow: 1_000_000 })).toBe(20)
+  expect(contextSize({ window: 200_000, compactWindow: 0 })).toBe(200_000)
   expect(tokens(84_200)).toBe('84.2k')
   expect(tokens(200_000, true)).toBe('200k')
   expect(tokens(1_000_000, true)).toBe('1M')
@@ -163,6 +169,51 @@ test('a new chat shows the last saved reading, and its context', async ($, on) =
   expect(await ui.find({ type: 'Text', text: /週間/ })).toBe(undefined)
   expect((await ui.find({ type: 'Text', text: /コンテキスト/ }))?.text).toContain('75% 使用')
   await ui.unmount()
+})
+
+test('the context meter follows an autoCompactWindow below the model window', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'usage-pace' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('settings.read', () => ({ value: { language: 'japanese' } }))
+  const clock = mock.clock(on, { now: NOW })
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.status', () => ({ value: undefined }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  const asked: (string | undefined)[] = []
+  on('session.usage', (_, e) => {
+    asked.push(e.breakdown)
+    const context = { tokens: 200_000, window: 1_000_000, percent: 20 }
+    return {
+      value: {
+        startedAt: NOW,
+        context: e.breakdown ? { ...context, breakdown: { rawMaxTokens: 400_000 } } : context,
+        rateLimits: [],
+      },
+    } as never
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  // only the local estimate: never the full breakdown, which sends token-count requests
+  expect(asked).toContain('summary')
+  expect(asked).not.toContain('full')
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const meter = (await ui.find({ type: 'Text', text: /コンテキスト/ }))?.text
+  expect(meter).toContain('50% 使用')
+  expect((await ui.find({ type: 'Text', text: /\/ 400k/ }))?.text).toContain('200.0k / 400k')
+  await ui.unmount()
+
+  // a response's reading keeps the compaction window read before, and drops a breakdown
+  const next = { tokens: 300_000, window: 1_000_000, percent: 30, breakdown: {} } as never
+  expect(withCompactWindow(next, { window: 1_000_000, compactWindow: 400_000 })).toEqual({
+    tokens: 300_000,
+    window: 1_000_000,
+    percent: 30,
+    compactWindow: 400_000,
+  })
+  expect(withCompactWindow(next, { window: 0 })).toEqual({ tokens: 300_000, window: 1_000_000, percent: 30 })
 })
 
 test('the language follows Claude Code, else the system locale', async () => {

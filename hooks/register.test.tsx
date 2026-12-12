@@ -216,6 +216,90 @@ test('the context meter follows an autoCompactWindow below the model window', as
   expect(withCompactWindow(next, { window: 0 })).toEqual({ tokens: 300_000, window: 1_000_000, percent: 30 })
 })
 
+// a chat whose screens, panes and opens the test sets, recording every open and close
+function screens(on: On, state: { surfaces: string[]; panes: { id: string; isPlaced: boolean }[]; placed: boolean }) {
+  const asked: string[] = []
+  on('command.register', () => ({ value: { command: 'usage-pace' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('settings.read', () => ({ value: { language: 'japanese' } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('session.surfaces', () => ({ value: state.surfaces }) as never)
+  on('ui.panes', () => ({ value: state.panes.map(p => ({ ...p, title: 'usage', isShown: p.isPlaced, isFocused: false })) }) as never)
+  on('ui.open', () => {
+    asked.push('open')
+    return { value: state.placed ? { isPlaced: true } : { isPlaced: false, reason: 'no-surface: no surface is attached' } } as never
+  })
+  on('ui.close', () => {
+    asked.push('close')
+    return { value: undefined } as never
+  })
+  on('session.usage', () => ({
+    value: {
+      startedAt: NOW,
+      context: { tokens: 50_000, window: 200_000, percent: 25 },
+      rateLimits: [{ kind: 'five_hour', percentUsed: 12, resetsAt: at(2 * HOUR) }],
+    },
+  }) as never)
+  return asked
+}
+
+const bare = (kind: 'composer' | 'bridge') => ({ command: 'usage-pace', args: '', origin: { kind } }) as never
+
+test('no screen to draw the pane: the meters as text, nothing closed', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const state = { surfaces: [] as string[], panes: [{ id: 'usage-pace', isPlaced: false }], placed: false }
+  const asked = screens(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  asked.length = 0
+
+  const ran = await $.command.run(bare('bridge'))
+  expect(ran.text).toContain('パネルを描ける画面が無いため文字で表示')
+  expect(ran.text).toContain('**5時間** 12%')
+  expect(ran.text).toContain('コンテキスト')
+  // typed twice: still text, the pane neither closed nor asked again
+  expect((await $.command.run(bare('bridge'))).text).toContain('5時間')
+  expect(asked).toEqual([])
+})
+
+test('through Remote Control: the pane another screen shows stays open', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const state = { surfaces: ['desktop'], panes: [{ id: 'usage-pace', isPlaced: true }], placed: true }
+  const asked = screens(on, state)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  asked.length = 0
+
+  const ran = await $.command.run(bare('bridge'))
+  expect(ran.text).toContain('パネルは別の画面で表示中のため閉じずに文字で表示')
+  expect(ran.text).toContain('**5時間** 12%')
+  expect(asked).toEqual([])
+
+  // typed at this computer: closed as before
+  expect((await $.command.run(bare('composer'))).text).toBe('使用量のペースを閉じた')
+  expect(asked).toEqual(['close'])
+})
+
+test('a pane waiting undrawn is opened again, not closed', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const state = { surfaces: ['desktop'], panes: [{ id: 'usage-pace', isPlaced: false }], placed: false }
+  const asked = screens(on, state)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  asked.length = 0
+
+  const ran = await $.command.run(bare('composer'))
+  expect(asked).toEqual(['open'])
+  expect(ran.text).toContain('開けなかった: no-surface')
+  expect(ran.text).toContain('**5時間** 12%')
+
+  state.placed = true
+  expect((await $.command.run(bare('composer'))).text).toBe('使用量のペースを開いた')
+  expect(asked).toEqual(['open', 'open'])
+})
+
 test('how the columns of a wide pane are shared', () => {
   expect(splitColumns(89)).toBe(null)
   expect(splitColumns(90)).toEqual({ bars: 44, graphs: 44 })

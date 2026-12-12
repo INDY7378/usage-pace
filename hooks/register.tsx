@@ -50,6 +50,8 @@ const TEXTS = {
     closed: '使用量のペースを閉じた',
     opened: '使用量のペースを開いた',
     notOpened: (why: string) => `開けなかった: ${why}`,
+    noSurface: 'パネルを描ける画面が無いため文字で表示(画面がつながったらパネルを開く)',
+    paneElsewhere: 'パネルは別の画面で表示中のため閉じずに文字で表示',
     description: '使用量のペースの表示を切り替える',
     names: { pace: '使用率のペース', context: 'コンテキスト', line: '入力欄の下の1行', clock: 'リセットの時刻', model: 'モデル別の週間' },
     usage: [
@@ -106,6 +108,8 @@ const TEXTS = {
     closed: 'Closed the usage pace',
     opened: 'Opened the usage pace',
     notOpened: (why: string) => `Could not open: ${why}`,
+    noSurface: 'No screen here draws the pane: shown as text (the pane opens when a screen attaches)',
+    paneElsewhere: 'The pane is open on another screen: left open, shown as text',
     description: 'Show or hide the parts of the usage pace',
     names: { pace: 'Usage pace', context: 'Context', line: 'Line under the prompt', clock: 'Reset time', model: 'Per-model weekly' },
     usage: [
@@ -1057,6 +1061,42 @@ async function setPaneEverywhere($: EngineInterface, isOpen: boolean): Promise<s
   return isOpen ? T.openedAll : T.closedAll
 }
 
+// a pane asked for while no screen could draw it: opened when one attaches
+let isOpenPending = false
+
+/** The meters as text under a note, for a screen the pane does not reach. */
+async function asText($: EngineInterface, note: string): Promise<string> {
+  await refresh($)
+  return `${note}\n\n${nowText(await currentPaces($), await read($, context), await $.clock.now(), await read($, stale))}`
+}
+
+/**
+ * `/usage-pace` bare: opens or closes the pane. With no screen to draw it the meters come as text and
+ * the pane opens once one attaches; typed through Remote Control (`fromRemote`) it never closes the pane
+ * another screen shows, and the meters come as text too, since that client may draw no pane.
+ */
+export async function togglePane($: EngineInterface, fromRemote: boolean): Promise<string> {
+  if ((await $.session.surfaces()).length === 0) {
+    isOpenPending = true
+    return asText($, T.noSurface)
+  }
+  // a pane waiting undrawn is not shown anywhere: asked again, it is opened, not closed
+  const pane = (await $.ui.panes()).find(p => p.id === PANE)
+  if (pane?.isPlaced) {
+    if (fromRemote) return asText($, T.paneElsewhere)
+    await $.ui.close({ id: PANE })
+    isOpenPending = false
+    return T.closed
+  }
+  const opened = await $.ui.open({ id: PANE, title: T.title })
+  if (opened.isPlaced) {
+    isOpenPending = false
+    return fromRemote ? asText($, T.opened) : T.opened
+  }
+  isOpenPending = true
+  return asText($, T.notOpened(opened.reason))
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     setLanguage(await detectLanguage($))
@@ -1088,12 +1128,7 @@ export const register: Register = on => {
     const args = e.args.trim()
     const current = await read($, parts)
     if (args === '') {
-      if ((await $.ui.panes()).some(pane => pane.id === PANE)) {
-        await $.ui.close({ id: PANE })
-        return { text: T.closed }
-      }
-      const opened = await $.ui.open({ id: PANE, title: T.title })
-      return { text: opened.isPlaced ? T.opened : T.notOpened(opened.reason) }
+      return { text: await togglePane($, e.origin.kind === 'bridge') }
     }
     if (args === 'status') return { text: describe(current) }
     if (args === 'open' || args === 'close') return { text: await setPaneEverywhere($, args === 'open') }
@@ -1116,6 +1151,15 @@ export const register: Register = on => {
     await refreshScoped($)
     await drawStatus($)
     return { text: describe(next) }
+  })
+
+  on('session.attach', async ($, e, next) => {
+    const done = await next(e)
+    if (isOpenPending) {
+      const opened = await $.ui.open({ id: PANE, title: T.title }).catch(() => undefined)
+      if (opened?.isPlaced) isOpenPending = false
+    }
+    return done
   })
 
   on('session.measure', async ($, e, next) => {
